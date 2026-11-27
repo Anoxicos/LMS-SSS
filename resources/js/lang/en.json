@@ -279,6 +279,8 @@
     "t-place-of-birth": "Place of birth",
     "t-passport-number": "Passport number",
     "t-passport-document": "Passport document",
+    "t-passport-file-formats": "PDF, JPG, or PNG up to 5 MB.",
+    "t-passport-file-invalid": "Choose a PDF, JPG, or PNG file up to 5 MB.",
     "t-passport-replacement-hint": "A passport document is already stored. Select a new file only to replace it.",
     "t-saving": "Saving...",
     "t-save-and-continue-to-cart": "Save and continue to cart",

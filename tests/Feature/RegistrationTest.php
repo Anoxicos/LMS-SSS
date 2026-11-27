@@ -12,10 +12,10 @@ test('registration screen can be rendered', function () {
     return ! Features::enabled(Features::registration());
 }, 'Registration support is not enabled.');
 
-test('registration screen cannot be rendered if support is disabled', function () {
+test('registration redirects to learner sign-up when Fortify registration is disabled', function () {
     $response = $this->get('/register');
 
-    $response->assertStatus(404);
+    $response->assertRedirect(route('login', ['mode' => 'register']));
 })->skip(function () {
     return Features::enabled(Features::registration());
 }, 'Registration support is enabled.');

@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -46,10 +48,10 @@ class RoleController extends Controller
 
 
     public function editRole($role){
-        $roleEdit = Role::findOrFail($role);
+        $roleEdit = $this->manageableRole($role);
         $permissions = $roleEdit->permissions;
         $permissionsRole = $roleEdit->permissions->pluck('id')->toArray();
-        $permissions = Permission::all();
+        $permissions = Permission::where('guard_name', $roleEdit->guard_name)->get();
 
         $editAction = true ;
         return Inertia::render('roles/indexEditRole' , [
@@ -61,11 +63,11 @@ class RoleController extends Controller
     }
 
     public function showRole($role){
-        $roleEdit = Role::findOrFail($role);
+        $roleEdit = $this->manageableRole($role);
         $permissions = $roleEdit->permissions;
         $permissionsRole = $roleEdit->permissions->pluck('id')->toArray();
        
-        $permissions = Permission::all();
+        $permissions = Permission::where('guard_name', $roleEdit->guard_name)->get();
         $editAction = false ;
         return Inertia::render('roles/indexEditRole' , [
             "role" => $roleEdit ,
@@ -77,16 +79,26 @@ class RoleController extends Controller
 
     public function storeEditRole(Request $request , $role){
 
-        $validatedData =  $request->validate([
-            'permissions' => 'array',
+        $roleEdit = $this->manageableRole($role);
+        $validatedData = $request->validate([
+            'permissions' => ['sometimes', 'array'],
+            'permissions.*' => [
+                'required',
+                'integer',
+                Rule::exists('permissions', 'id')->where('guard_name', $roleEdit->guard_name),
+            ],
         ]);
 
 
-         $roleEdit = Role::findOrFail($role);
-         $roleEdit->permissions()->sync($validatedData['permissions'] ?? []);
+        DB::transaction(fn () => $roleEdit->syncPermissions(array_map('intval', $validatedData['permissions'] ?? [])));
 
     
-         return redirect()->back()->with('success', __('Permissions updated successfully.'));
+        return redirect()->back()->with('success', __('Permissions updated successfully.'));
 
+    }
+
+    private function manageableRole(string $id): Role
+    {
+        return Role::whereNotIn('name', ['Super-admin', 'candidature'])->findOrFail($id);
     }
 }

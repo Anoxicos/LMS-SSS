@@ -75,7 +75,7 @@ use Illuminate\Support\Facades\Http;
 
     Route::middleware(['auth:sanctum', config('jetstream.auth_session'), 'verified',])->group(function () {
 
-        Route::prefix('roles')->name('roles.')->group(function(){
+        Route::prefix('roles')->name('roles.')->middleware('role:Super-admin')->group(function(){
             Route::controller(RoleController::class)->group(function(){
                 Route::get('/' , "index")->name('index');
                 Route::post('/store' , "store")->name('store');

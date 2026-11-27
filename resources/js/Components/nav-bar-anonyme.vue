@@ -2,13 +2,18 @@
 import { computed, ref, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import { Link, usePage, router } from '@inertiajs/vue3'
 import safeSkyHomeLogo from '@assets/images/brand/safesky-home.svg'
+import safeSkyCourseLogo from '@assets/images/logo_safesky blue.webp'
 import i18n from '../i18n'
 import { useIndividualCourseCart } from '@/Composables/useIndividualCourseCart'
 
-import usFlag from '@assets/images/flags/us.svg'
+import englandFlag from '@assets/images/flags/gb-eng.svg'
 import franceFlag from '@assets/images/flags/fr.svg'
 
 const page = usePage()
+
+const props = defineProps({
+  inFlow: Boolean,
+})
 
 const { cartCount } = useIndividualCourseCart()
 
@@ -35,7 +40,7 @@ const languages = [
     code: 'en',
     label: 'English',
     shortLabel: 'EN',
-    flag: usFlag,
+    flag: englandFlag,
   },
   {
     code: 'fr',
@@ -430,6 +435,8 @@ const handleEscape = event => {
 }
 
 const handleWindowScroll = () => {
+  if (props.inFlow) return
+
   const currentY = window.scrollY
 
   if (window.innerWidth > 991) {
@@ -509,7 +516,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="public-header" :class="{ 'is-collapsed': navCollapsed, 'is-language-transitioning': languageTransitioning }">
+  <header
+    class="public-header"
+    :class="{
+      'is-collapsed': navCollapsed,
+      'is-language-transitioning': languageTransitioning,
+      'public-header--in-flow': inFlow,
+    }"
+  >
     <div class="public-header-inner">
       <!-- Logo -->
       <Link
@@ -519,7 +533,7 @@ onBeforeUnmount(() => {
         @click="activatePublicMenu('home')"
       >
         <img
-          :src="safeSkyHomeLogo"
+          :src="inFlow ? safeSkyCourseLogo : safeSkyHomeLogo"
           :alt="$t('t-arrival-logo-alt')"
           class="public-logo-image"
         >
@@ -2327,4 +2341,43 @@ onBeforeUnmount(() => {
   }
 }
 
+.public-header--in-flow {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: var(--course-nav-height);
+  transform: none;
+  background: var(--chalk);
+  backdrop-filter: none;
+  border: 0;
+  border-bottom: 1px solid var(--sand);
+  border-radius: 0;
+  box-shadow: none;
+  transition: none;
+}
+
+.public-header--in-flow .public-header-inner {
+  max-width: none;
+  height: 100%;
+  padding-inline: var(--course-gutter);
+}
+
+.public-header--in-flow .public-logo-image {
+  width: 5.625rem;
+  height: 3.375rem;
+}
+
+@media (max-width: 991.98px) {
+  .public-header--in-flow .mobile-menu-overlay {
+    inset: 0;
+    height: 100dvh;
+  }
+
+  .public-header--in-flow .public-menu {
+    top: 0 !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    padding-bottom: max(18px, env(safe-area-inset-bottom)) !important;
+  }
+}
 </style>

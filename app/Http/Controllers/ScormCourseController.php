@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Vinkla\Hashids\Facades\Hashids;
 use ZipArchive;
 
@@ -156,7 +157,6 @@ class ScormCourseController extends Controller
                 ->with('success', __('SCORM course has been created successfully. You can now configure its plan.'));
         } catch (\Throwable $e) {
             DB::rollBack();
-            report($e);
 
             if ($imagePath) {
                 Storage::disk('public')->delete($imagePath);
@@ -167,6 +167,11 @@ class ScormCourseController extends Controller
             }
 
             $this->deleteScormFiles($scormData);
+
+            if ($e instanceof ValidationException) {
+                throw $e;
+            }
+            report($e);
 
             return redirect()
                 ->back()
@@ -295,31 +300,8 @@ class ScormCourseController extends Controller
 
             DB::commit();
 
-            if ($oldImagePath && $oldImagePath !== $imagePath) {
-                Storage::disk('public')->delete($oldImagePath);
-            }
-
-            if ($oldSyllabusPath && $oldSyllabusPath !== $syllabusPath) {
-                Storage::disk('public')->delete($oldSyllabusPath);
-            }
-
-            if ($oldScormZipPath) {
-                Storage::disk('public')->delete($oldScormZipPath);
-            }
-
-            if ($oldScormExtractPath) {
-                File::deleteDirectory(storage_path('app/public/' . $oldScormExtractPath));
-            }
-
-            return redirect()
-                ->route('courses.scorm.edit', [
-                    'hashid' => $course->hashid,
-                    'step' => $validated['next_step'] ?? 1,
-                ])
-                ->with('success', __('SCORM course information has been updated successfully.'));
         } catch (\Throwable $e) {
             DB::rollBack();
-            report($e);
 
             if ($newImagePath) {
                 Storage::disk('public')->delete($newImagePath);
@@ -331,6 +313,11 @@ class ScormCourseController extends Controller
 
             $this->deleteScormFiles($newScormData);
 
+            if ($e instanceof ValidationException) {
+                throw $e;
+            }
+            report($e);
+
             return redirect()
                 ->back()
                 ->withErrors([
@@ -338,6 +325,28 @@ class ScormCourseController extends Controller
                 ])
                 ->withInput();
         }
+
+        try {
+            if ($oldImagePath && $oldImagePath !== $imagePath) {
+                Storage::disk('public')->delete($oldImagePath);
+            }
+            if ($oldSyllabusPath && $oldSyllabusPath !== $syllabusPath) {
+                Storage::disk('public')->delete($oldSyllabusPath);
+            }
+            $this->deleteScormFiles([
+                'scorm_zip_path' => $oldScormZipPath,
+                'scorm_extract_path' => $oldScormExtractPath,
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        return redirect()
+            ->route('courses.scorm.edit', [
+                'hashid' => $course->hashid,
+                'step' => $validated['next_step'] ?? 1,
+            ])
+            ->with('success', __('SCORM course information has been updated successfully.'));
     }
 
     public function updatePlan(Request $request, string $hashid)
@@ -353,8 +362,8 @@ class ScormCourseController extends Controller
         $plan = $this->getOrCreatePlan($course);
 
         $plan->update([
-            'name' => $validated['name'] ?: ($course->title . ' Plan'),
-            'is_active' => $request->boolean('is_active'),
+            'name' => $validated['name'] ?? ($course->title . ' Plan'),
+            'is_active' => $validated['is_active'] ?? $plan->is_active,
         ]);
 
         return redirect()
@@ -493,7 +502,7 @@ class ScormCourseController extends Controller
             }
 
             if ($scormExtractPath) {
-                File::deleteDirectory(storage_path('app/public/' . $scormExtractPath));
+                Storage::disk('public')->deleteDirectory($scormExtractPath);
             }
 
             return redirect()
@@ -689,89 +698,112 @@ class ScormCourseController extends Controller
 
     private function handleCourseScormUpload($uploadedFile): array
     {
+        $disk = Storage::disk('public');
         $zipPath = $uploadedFile->store('courses/scorm/zips', 'public');
+        if ($zipPath === false) {
+            throw new \RuntimeException('Unable to store the SCORM ZIP file.');
+        }
+
         $extractFolder = 'courses/scorm/packages/' . Str::uuid();
-        $absoluteExtractPath = storage_path('app/public/' . $extractFolder);
-
-        File::ensureDirectoryExists($absoluteExtractPath, 0755, true);
-
-        $zip = new ZipArchive();
-        $absoluteZipPath = storage_path('app/public/' . $zipPath);
-
-        if ($zip->open($absoluteZipPath) !== true) {
-            Storage::disk('public')->delete($zipPath);
-            File::deleteDirectory($absoluteExtractPath);
-            throw new \RuntimeException('Unable to open SCORM ZIP file.');
-        }
-
+        $absoluteExtractPath = $disk->path($extractFolder);
         try {
-            $this->assertSafeZipEntries($zip);
-
-            if (!$zip->extractTo($absoluteExtractPath)) {
-                throw new \RuntimeException('Unable to extract the SCORM package.');
+            $zip = new ZipArchive();
+            if ($zip->open($disk->path($zipPath)) !== true) {
+                throw ValidationException::withMessages(['scorm_file' => __('Unable to open the SCORM ZIP file.')]);
             }
-        } finally {
-            $zip->close();
-        }
 
+            try {
+                $this->assertSafeZipEntries($zip);
+                File::ensureDirectoryExists($absoluteExtractPath);
+                if (!$zip->extractTo($absoluteExtractPath)) {
+                    throw ValidationException::withMessages(['scorm_file' => __('Unable to extract the SCORM package.')]);
+                }
+            } finally {
+                $zip->close();
+            }
+
+            return [
+                'scorm_zip_path' => $zipPath,
+                'scorm_extract_path' => $extractFolder,
+                ...$this->readScormManifest($absoluteExtractPath),
+            ];
+        } catch (\Throwable $e) {
+            $disk->delete($zipPath);
+            $disk->deleteDirectory($extractFolder);
+            throw $e;
+        }
+    }
+
+    private function readScormManifest(string $absoluteExtractPath): array
+    {
         $manifestPath = $absoluteExtractPath . '/imsmanifest.xml';
-
-        if (!File::exists($manifestPath)) {
-            Storage::disk('public')->delete($zipPath);
-            File::deleteDirectory($absoluteExtractPath);
-            throw new \RuntimeException('Invalid SCORM package: imsmanifest.xml was not found at the package root.');
+        if (!File::isFile($manifestPath)) {
+            throw ValidationException::withMessages(['scorm_file' => __('The ZIP must include imsmanifest.xml at the package root.')]);
         }
 
-        libxml_use_internal_errors(true);
-        $manifest = simplexml_load_file($manifestPath, 'SimpleXMLElement', LIBXML_NONET);
-        libxml_clear_errors();
-
-        if (!$manifest) {
-            Storage::disk('public')->delete($zipPath);
-            File::deleteDirectory($absoluteExtractPath);
-            throw new \RuntimeException('Invalid SCORM package: unable to read imsmanifest.xml.');
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $manifest = simplexml_load_file($manifestPath, 'SimpleXMLElement', LIBXML_NONET);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
         }
 
-        $resources = $manifest->xpath('//*[local-name()="resource"]');
-        $entryFile = null;
-        $identifier = null;
+        if ($manifest === false || $manifest->getName() !== 'manifest') {
+            throw ValidationException::withMessages(['scorm_file' => __('The SCORM manifest could not be read.')]);
+        }
 
+        $organizations = $manifest->xpath('./*[local-name()="organizations"]')[0] ?? null;
+        $organizationList = $organizations?->xpath('./*[local-name()="organization"]') ?? [];
+        $organization = $organizationList[0] ?? null;
+        foreach ($organizationList as $candidate) {
+            if ((string) $candidate['identifier'] === (string) $organizations['default']) {
+                $organization = $candidate;
+                break;
+            }
+        }
+
+        $resources = $manifest->xpath('./*[local-name()="resources"]/*[local-name()="resource"]');
+        $resourcesByIdentifier = [];
         foreach ($resources as $resource) {
-            $attributes = $resource->attributes();
+            $resourcesByIdentifier[(string) $resource['identifier']] = $resource;
+        }
 
-            if (!isset($attributes['href'])) {
+        $launchResources = [];
+        foreach ($organization?->xpath('.//*[local-name()="item"][@identifierref]') ?? [] as $item) {
+            $resource = $resourcesByIdentifier[(string) $item['identifierref']] ?? null;
+            if ($resource !== null) {
+                $launchResources[] = $resource;
+            }
+        }
+
+        foreach ($launchResources ?: $resources as $resource) {
+            $href = ltrim(str_replace('\\', '/', (string) $resource['href']), '/');
+            $path = rawurldecode(substr($href, 0, strcspn($href, '?#')));
+            if (
+                $path === '' ||
+                preg_match('/[\x00-\x1f:\\\\]/', $path) ||
+                str_starts_with($path, '/') ||
+                in_array('..', explode('/', $path), true) ||
+                !File::isFile($absoluteExtractPath . '/' . $path)
+            ) {
                 continue;
             }
 
-            $entryFile = ltrim(str_replace('\\', '/', (string) $attributes['href']), '/');
-            $identifier = isset($attributes['identifier'])
-                ? (string) $attributes['identifier']
-                : null;
-            break;
+            $titleNode = $organization?->xpath('./*[local-name()="title"]') ?? [];
+            $versionNode = $manifest->xpath('//*[local-name()="schemaversion"]');
+
+            return [
+                'scorm_entry_file' => $href,
+                'scorm_version' => isset($versionNode[0]) ? trim((string) $versionNode[0]) : 'SCORM 1.2',
+                'scorm_identifier' => isset($resource['identifier']) ? (string) $resource['identifier'] : null,
+                'scorm_title' => isset($titleNode[0]) ? trim((string) $titleNode[0]) : null,
+            ];
         }
 
-        if (!$entryFile || !File::exists($absoluteExtractPath . '/' . $entryFile)) {
-            Storage::disk('public')->delete($zipPath);
-            File::deleteDirectory($absoluteExtractPath);
-            throw new \RuntimeException('Invalid SCORM package: the launch file declared in the manifest was not found.');
-        }
-
-        $titleNode = $manifest->xpath('//*[local-name()="organization"]/*[local-name()="title"]');
-        $versionNode = $manifest->xpath('//*[local-name()="schemaversion"]');
-
-        return [
-            'scorm_zip_path' => $zipPath,
-            'scorm_extract_path' => $extractFolder,
-            'scorm_entry_file' => $entryFile,
-            'scorm_version' => isset($versionNode[0])
-                ? trim((string) $versionNode[0])
-                : 'SCORM 1.2',
-            'scorm_identifier' => $identifier,
-            'scorm_title' => isset($titleNode[0])
-                ? trim((string) $titleNode[0])
-                : null,
-        ];
+        throw ValidationException::withMessages(['scorm_file' => __('The launch file declared in the SCORM manifest is missing or invalid.')]);
     }
+
 
     private function assertSafeZipEntries(ZipArchive $zip): void
     {
@@ -784,7 +816,7 @@ class ScormCourseController extends Controller
                 preg_match('/^[A-Za-z]:\//', $entry) ||
                 in_array('..', explode('/', $entry), true)
             ) {
-                throw new \RuntimeException('Invalid SCORM package: unsafe ZIP path detected.');
+                throw ValidationException::withMessages(['scorm_file' => __('The SCORM ZIP contains an invalid file path.')]);
             }
         }
     }
@@ -800,7 +832,7 @@ class ScormCourseController extends Controller
         }
 
         if (!empty($scormData['scorm_extract_path'])) {
-            File::deleteDirectory(storage_path('app/public/' . $scormData['scorm_extract_path']));
+            Storage::disk('public')->deleteDirectory($scormData['scorm_extract_path']);
         }
     }
 }

@@ -9,13 +9,13 @@ import {
   watch,
 } from 'vue'
 
-import LayoutAnonyme from '@/Layouts/main-anonyme.vue'
+import LearnerWorkspace from '@/Layouts/learner-workspace.vue'
 import i18n from '@/i18n'
 
 const t = (...args) => i18n.global.t(...args)
 
 defineOptions({
-  layout: LayoutAnonyme,
+  layout: LearnerWorkspace,
 })
 
 const props = defineProps({
@@ -39,6 +39,7 @@ const audioDuration = ref(0)
 const isSidebarOpen = ref(false)
 const isMobileViewport = ref(false)
 const sidebarCloseButton = ref(null)
+const courseContents = ref(null)
 const mobileMenuButton = ref(null)
 const initialPositionRestored = ref(false)
 let mobileSidebarQuery = null
@@ -943,6 +944,22 @@ const toggleSidebar = async () => {
   }
 }
 
+const keepFocusInContents = event => {
+  if (!isSidebarOpen.value || !isMobileViewport.value) return
+
+  const buttons = courseContents.value.querySelectorAll('button:not(:disabled)')
+  const first = buttons[0]
+  const last = buttons[buttons.length - 1]
+
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 const handleMobileSidebarViewport = event => {
   isMobileViewport.value = event.matches
   if (!event.matches) isSidebarOpen.value = false
@@ -1290,8 +1307,8 @@ onBeforeUnmount(() => {
       type="button"
       class="sidebar-overlay"
       :class="{ show: isSidebarOpen }"
-      :aria-label="$t('ui-close-menu')"
-      :aria-hidden="!isSidebarOpen"
+      tabindex="-1"
+      aria-hidden="true"
       :disabled="!isSidebarOpen"
       @click="closeSidebar"
     ></button>
@@ -1299,12 +1316,16 @@ onBeforeUnmount(() => {
     <div class="compact-player-shell">
       <aside
         id="course-contents"
+        ref="courseContents"
         class="compact-sidebar"
         :class="{ open: isSidebarOpen }"
         :aria-label="$t('ui-chapters')"
         :aria-hidden="isMobileViewport && !isSidebarOpen"
         :inert="isMobileViewport && !isSidebarOpen"
+        :role="isMobileViewport ? 'dialog' : undefined"
+        :aria-modal="isMobileViewport && isSidebarOpen ? 'true' : undefined"
         @keydown.esc.stop.prevent="closeSidebar"
+        @keydown.tab="keepFocusInContents"
       >
         <div class="compact-sidebar-header">
           <button
@@ -1317,7 +1338,7 @@ onBeforeUnmount(() => {
           </button>
 
           <div class="min-width-0">
-            <h6>{{ enrollment.course?.title || 'Course' }}</h6>
+            <p class="sidebar-course-title">{{ enrollment.course?.title || $t('ui-course-viewer') }}</p>
             <span>{{ $t('t-percent-completed', { percent: progressPercent }) }}</span>
           </div>
 
@@ -1429,14 +1450,14 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <main class="compact-main">
+      <section class="compact-main" aria-labelledby="active-lesson-title" :inert="isSidebarOpen">
         <div class="compact-topbar">
           <div class="topbar-left">
             <button
               type="button"
               class="mobile-menu-btn"
               ref="mobileMenuButton"
-              :aria-label="$t('ui-open-menu')"
+              :aria-label="$t('ui-chapters')"
               :aria-expanded="isSidebarOpen"
               aria-controls="course-contents"
               @click="toggleSidebar"
@@ -1449,7 +1470,12 @@ onBeforeUnmount(() => {
                 {{ $t('ui-slide') }} {{ currentGlobalSlideNumber }} / {{ totalSlides }}
               </span>
 
-              <h1>{{ selectedSlide?.title || enrollment.course?.title || $t('ui-course-viewer') }}</h1>
+              <h1 id="active-lesson-title">
+                {{ selectedSlide?.title || enrollment.course?.title || $t('ui-course-viewer') }}
+              </h1>
+              <span class="mobile-course-progress">
+                {{ $t('t-percent-completed', { percent: progressPercent }) }}
+              </span>
             </div>
           </div>
 
@@ -2092,23 +2118,21 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-      </main>
+      </section>
     </div>
   </section>
 </template>
 
 <style scoped>
 .compact-player-page {
-  --navbar-height: 82px;
-  --footer-height: 58px;
   --player-surface: var(--paper, #f2efe8);
   --player-border: var(--sand, #e2ded3);
   --player-accent: var(--signal, #1f5cff);
   --player-accent-hover: var(--signal-deep, #1546cc);
 
-  height: calc(100vh - var(--navbar-height) - var(--footer-height));
-  height: calc(100dvh - var(--navbar-height) - var(--footer-height));
+  height: max(40rem, calc(100dvh - var(--course-nav-height)));
   min-height: 0;
+  padding: var(--course-gutter);
   background: var(--player-surface);
   overflow: hidden;
   position: relative;
@@ -2118,7 +2142,12 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   display: grid;
-  grid-template-columns: 310px minmax(0, 1fr);
+  grid-template-columns: clamp(15rem, 22vw, 19.375rem) minmax(0, 1fr);
+  gap: var(--course-gutter);
+}
+
+.mobile-course-progress {
+  display: none;
 }
 
 .sidebar-overlay {
@@ -2132,7 +2161,8 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: var(--chalk, #ffffff);
-  border-right: 1px solid var(--player-border);
+  border: 1px solid var(--player-border);
+  border-radius: var(--course-panel-radius);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2140,7 +2170,6 @@ onBeforeUnmount(() => {
 }
 
 .compact-sidebar-header {
-  height: 70px;
   min-height: 70px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--player-border);
@@ -2177,14 +2206,13 @@ onBeforeUnmount(() => {
   color: #0d8fe9;
 }
 
-.compact-sidebar-header h6 {
+.sidebar-course-title {
   color: #071126;
   font-size: 15px;
   font-weight: 900;
   margin-bottom: 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .compact-sidebar-header span {
@@ -2247,7 +2275,7 @@ onBeforeUnmount(() => {
   height: 30px;
   min-width: 30px;
   border-radius: 10px;
-  background: #0d8fe9;
+  background: var(--player-accent-hover);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -2305,7 +2333,7 @@ onBeforeUnmount(() => {
 }
 
 .compact-slide-btn.completed {
-  color: #0ab39c;
+  color: var(--success-deep);
   border-color: rgba(10, 179, 156, 0.35);
   background: rgba(10, 179, 156, 0.06);
 }
@@ -2350,11 +2378,15 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   display: grid;
-  grid-template-rows: 70px auto minmax(0, 1fr) 76px;
+  grid-template-areas: "header" "training" "lesson" "controls";
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  border: 1px solid var(--player-border);
+  border-radius: var(--course-panel-radius);
   overflow: hidden;
 }
 
 .compact-topbar {
+  grid-area: header;
   min-height: 70px;
   background: var(--chalk, #ffffff);
   border-bottom: 1px solid var(--player-border);
@@ -2383,9 +2415,7 @@ onBeforeUnmount(() => {
   font-size: 20px;
   font-weight: 900;
   margin: 4px 0 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .topbar-actions {
@@ -2440,7 +2470,7 @@ onBeforeUnmount(() => {
 
 .status-pill.done {
   background: #e8f7f4;
-  color: #0ab39c;
+  color: var(--success-deep);
 }
 
 .status-pill.pending {
@@ -2454,6 +2484,7 @@ onBeforeUnmount(() => {
 }
 
 .compact-content-card {
+  grid-area: lesson;
   min-height: 0;
   height: 100%;
   padding: 14px 18px;
@@ -2467,7 +2498,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--player-border);
   border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 8px 22px rgba(7, 11, 20, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2492,6 +2522,11 @@ onBeforeUnmount(() => {
 .compact-rich-content :deep(h4) {
   color: var(--ink, #070b14);
   line-height: 1.3;
+}
+
+.compact-rich-content :deep(p),
+.compact-rich-content :deep(li) {
+  max-inline-size: 72ch;
 }
 
 .compact-rich-content :deep(img),
@@ -3445,6 +3480,7 @@ onBeforeUnmount(() => {
 }
 
 .compact-bottom-bar {
+  grid-area: controls;
   min-height: 76px;
   background: #ffffff;
   border-top: 1px solid #e8edf3;
@@ -3582,6 +3618,18 @@ onBeforeUnmount(() => {
   gap: 7px;
 }
 
+.compact-complete-btn {
+  background-color: var(--success-deep);
+  border-color: var(--success-deep);
+  color: var(--chalk);
+}
+
+.compact-complete-btn:is(:hover, :active):not(:disabled) {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--chalk);
+}
+
 .compact-nav-btn:disabled,
 .compact-complete-btn:disabled {
   opacity: 0.6;
@@ -3589,8 +3637,8 @@ onBeforeUnmount(() => {
 }
 
 .finish-course-btn {
-  background: var(--success, #19c39a) !important;
-  border-color: var(--success, #19c39a) !important;
+  background: var(--success-deep) !important;
+  border-color: var(--success-deep) !important;
   color: #ffffff !important;
 }
 
@@ -3606,6 +3654,11 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 991.98px) {
+  .compact-player-page {
+    height: auto;
+    overflow: visible;
+  }
+
   .compact-player-shell {
     grid-template-columns: 1fr;
   }
@@ -3620,33 +3673,29 @@ onBeforeUnmount(() => {
 
   .compact-sidebar {
     position: fixed;
-    top: var(--navbar-height);
-    bottom: var(--footer-height);
+    inset-block: 0;
     left: 0;
     width: min(350px, 88vw);
     height: auto;
     transform: translateX(-105%);
     transition: transform 0.25s ease;
-    border-right: 1px solid #e8edf3;
-    box-shadow: 20px 0 40px rgba(15, 23, 42, 0.18);
-    z-index: 1004;
+    border-radius: 0 var(--course-panel-radius) var(--course-panel-radius) 0;
+    z-index: 5102;
   }
 
   .compact-sidebar.open {
     transform: translateX(0);
+    box-shadow: 20px 0 40px rgba(15, 23, 42, 0.18);
   }
 
   .sidebar-overlay {
     display: block;
     position: fixed;
-    top: var(--navbar-height);
-    bottom: var(--footer-height);
-    left: 0;
-    right: 0;
+    inset: 0;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.25s ease;
-    z-index: 1003;
+    z-index: 5101;
   }
 
   .sidebar-overlay.show {
@@ -3655,7 +3704,8 @@ onBeforeUnmount(() => {
   }
 
   .compact-main {
-    grid-template-rows: 64px auto minmax(0, 1fr) 112px;
+    height: auto;
+    grid-template-rows: auto auto clamp(23rem, 56svh, 38rem) auto;
   }
 
   .compact-topbar {
@@ -3670,6 +3720,14 @@ onBeforeUnmount(() => {
 
   .compact-topbar h1 {
     font-size: 18px;
+  }
+
+  .mobile-course-progress {
+    display: block;
+    margin-block-start: 0.25rem;
+    color: var(--slate);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
   }
 
   .compact-bottom-bar {
@@ -3691,17 +3749,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 575.98px) {
-  .compact-player-page {
-    --navbar-height: 82px;
-    --footer-height: 58px;
-
-    height: calc(100dvh - var(--navbar-height) - var(--footer-height));
-  }
-
-  .compact-main {
-    grid-template-rows: 62px auto minmax(0, 1fr) 118px;
-  }
-
   .compact-topbar {
     min-height: 62px;
     padding: 8px 12px;
@@ -3909,15 +3956,6 @@ onBeforeUnmount(() => {
 /* Mobile quiz responsive corrections                                         */
 /* ========================================================================== */
 @media (max-width: 575.98px) {
-  .compact-player-page {
-    --navbar-height: 82px;
-    --footer-height: 58px;
-  }
-
-  .compact-main {
-    grid-template-rows: 56px auto minmax(0, 1fr) 94px;
-  }
-
   .compact-topbar {
     min-height: 56px;
     padding: 6px 10px;
@@ -4291,6 +4329,7 @@ onBeforeUnmount(() => {
 
 
 .viewer-training-strip {
+  grid-area: training;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4477,10 +4516,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 575.98px) {
-  .compact-main {
-    grid-template-rows: 56px auto minmax(0, 1fr) auto;
-  }
-
   .compact-bottom-bar {
     min-height: 0;
   }
@@ -4542,19 +4577,11 @@ onBeforeUnmount(() => {
   }
 }
 
-.compact-player-page {
-  --navbar-height: 100px;
-  margin-top: var(--navbar-height);
-  height: calc(100dvh - var(--navbar-height) - var(--footer-height));
-}
-
-@media (max-width: 991.98px) {
-  .compact-player-page {
-    --navbar-height: 88px;
-  }
-}
-
 @media (max-width: 575.98px) {
+  .compact-topbar {
+    flex-wrap: wrap;
+  }
+
   .compact-empty-state {
     padding: 20px 16px;
   }
@@ -4565,6 +4592,15 @@ onBeforeUnmount(() => {
 
   .compact-empty-bottom > span {
     display: none;
+  }
+}
+
+@media (max-width: 991.98px) {
+  .back-btn,
+  .sidebar-close-btn,
+  .mobile-menu-btn {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
   }
 }
 

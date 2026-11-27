@@ -12,7 +12,7 @@
           <Link :href="route('courses')">{{ $t('t-courses') }}</Link>
           <Link :href="route('login')">{{ $t('t-login') }}</Link>
         </nav>
-
+               
         <nav class="safesky-footer__group" :aria-label="$t('t-footer-legal')">
           <h3>{{ $t('t-footer-legal') }}</h3>
           <Link :href="route('terms.show')">{{ $t('ui-terms-of-service') }}</Link>

@@ -1,18 +1,12 @@
 # Local setup
-
 This is a Laravel 10 application with Vue 3, Inertia, and Vite. PHP dependencies are managed by Composer; frontend dependencies by npm. The checked-in `.env.example` targets MySQL.
-
 ## Requirements
-
 - PHP 8.1 or newer, with Composer
 - Node.js and npm
 - MySQL, with PHP's `pdo_mysql` extension
 - PHP extensions required by Laravel and the installed packages, including `fileinfo`, `mbstring`, `openssl`, `pdo`, `tokenizer`, `xml`, `zip`, and `gd`
-
 ## Install
-
-From the repository root:
-
+From the repository root:   
 ```sh
 composer install
 npm install
@@ -38,14 +32,10 @@ The session driver in `.env.example` is `database`; the migrations create the se
 
 ## Seed baseline data and create an admin
 
-The full `DatabaseSeeder` is currently not safe for a fresh database: it calls `PlanDetailsSeeder` with plan ID `1`, but the repository has no plan seeder and `plans` requires an existing course. It also creates a Super-admin user with a known password (`12345678`). Do not run `php artisan db:seed` on shared or production data.
-
-Seed the independent roles, permissions, and accreditation records individually:
+On a fresh local database, seed the roles, permissions, and accreditation records.
 
 ```sh
-php artisan db:seed --class=PermissionsSeeder
-php artisan db:seed --class=RoleSeeder
-php artisan db:seed --class=AccreditationSeeder
+php artisan db:seed
 ```
 
 Create an administrator with a private password using Tinker:
@@ -66,7 +56,7 @@ $user = App\Models\User::create([
 ]);
 $user->assignRole('Super-admin');
 ```
-
+         
 Use an email and password appropriate for your local environment. The app requires verified email for its authenticated routes.
 
 ## Run the app
@@ -83,9 +73,11 @@ php artisan serve
 
 Open the URL printed by `artisan serve` (normally `http://127.0.0.1:8000`). For a production-style frontend build, run `npm run build` and serve Laravel through a web server with `public/` as its document root.
 
+SCORM accepts ZIPs up to 500 MiB. Set `upload_max_filesize = 500M` and `post_max_size = 520M` in the PHP configuration used by the web server. The POST limit leaves room for a syllabus, a cover image, and multipart fields. Apply a matching request limit at any reverse proxy and restart PHP after changing its configuration.
+
 ### Windows preview with SQLite
 
-Use this if MySQL is unavailable and PHP includes `C:\php\ext\php_pdo_sqlite.dll` and `php_sqlite3.dll`. These commands keep the project's `.env` unchanged and create a separate local database. Run them from PowerShell in the project root:
+Use the bundled PHP runtime for a Windows preview with SQLite. Run these commands from PowerShell in the project root.
 
 ```powershell
 if (!(Test-Path database/database.sqlite)) { New-Item database/database.sqlite -ItemType File | Out-Null }
@@ -93,15 +85,10 @@ $env:DB_CONNECTION = 'sqlite'
 $env:DB_DATABASE = (Resolve-Path database/database.sqlite).Path
 $env:SESSION_DRIVER = 'file'
 $env:APP_URL = 'http://127.0.0.1:8000'
-$phpExtensions = @('-d', 'extension=pdo_sqlite', '-d', 'extension=sqlite3')
-& C:\php\php.exe @phpExtensions artisan migrate --force
-& C:\php\php.exe @phpExtensions artisan db:seed --class=PermissionsSeeder --force
-& C:\php\php.exe @phpExtensions artisan db:seed --class=RoleSeeder --force
-& C:\php\php.exe @phpExtensions artisan db:seed --class=AccreditationSeeder --force
-$projectRoot = (Get-Location).Path
-Push-Location (Join-Path $projectRoot 'public')
-& C:\php\php.exe @phpExtensions -S 127.0.0.1:8000 -t . (Join-Path $projectRoot 'vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php')
-Pop-Location
+$phpPath = '.\storage\local-runtime\php\php.exe'
+& $phpPath artisan migrate
+& $phpPath artisan db:seed
+& $phpPath artisan serve --no-reload
 ```
 
 In a second terminal, run `npm run dev -- --host 127.0.0.1 --port 5173`, then open `http://127.0.0.1:8000`. Keep both terminal processes running. This is a local preview setup; use a managed MySQL database and a supported, patched PHP runtime for deployment.
@@ -129,7 +116,7 @@ Tests default to the configured database unless you enable SQLite in `phpunit.xm
 - `app/Http/Controllers/`: request handling and LMS workflows
 - `app/Models/`: Eloquent entities
 - `database/migrations/`: database schema; 45 migrations are currently present
-- `database/seeders/`: role, permission, accreditation, and default-user seed logic
+- `database/seeders/`: roles, permissions, and accreditation seed data
 - `resources/js/Pages/`: Inertia/Vue screens
 - `resources/js/app.js`, `vite.config.js`: Vue/Vite entry and build configuration
 - `storage/app/public/`: uploaded course assets and SCORM content

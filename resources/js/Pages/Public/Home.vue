@@ -1338,12 +1338,15 @@ onBeforeUnmount(() => {
   flex-direction: column;
   transition:
     transform 0.25s ease,
+    scale 0.25s ease,
     border-color 0.25s ease;
 }
 
-.path-card:hover {
+.path-card:hover,
+.path-card:focus-within {
   border-color: rgba(31, 92, 255, 0.28);
   transform: translateY(-4px);
+  scale: 1.02;
 }
 
 .path-media {
@@ -1489,17 +1492,20 @@ onBeforeUnmount(() => {
   gap: 14px;
   transition:
     transform 0.22s ease,
+    scale 0.22s ease,
     border-color 0.22s ease,
     box-shadow 0.22s ease,
     background-color 0.22s ease;
 }
 
-.category-card:hover {
+.category-card:hover,
+.category-card:focus-visible {
   border-color: rgba(31, 92, 255, 0.3);
   color: inherit;
   background: var(--paper);
   box-shadow: 0 18px 38px rgba(15, 23, 42, 0.1);
   transform: translateY(-4px);
+  scale: 1.02;
 }
 
 .category-icon {
@@ -2335,10 +2341,13 @@ onBeforeUnmount(() => {
 
   .home-btn:hover,
   .path-card:hover,
+  .path-card:focus-within,
   .category-card:hover,
+  .category-card:focus-visible,
   .benefit-card:hover,
   .journey-card:hover {
     transform: none !important;
+    scale: none !important;
   }
 }
 </style>

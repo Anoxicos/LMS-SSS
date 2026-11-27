@@ -1,19 +1,15 @@
 <script setup>
 import { Head, useForm } from '@inertiajs/vue3'
-import { ref } from 'vue'
-import LayoutAnonyme from '@/Layouts/main-anonyme.vue'
+import { nextTick, ref } from 'vue'
+import LearnerWorkspace from '@/Layouts/learner-workspace.vue'
 
 defineOptions({
-  layout: LayoutAnonyme,
+  layout: LearnerWorkspace,
 })
 
 const props = defineProps({
   learner: {
     type: Object,
-    required: true,
-  },
-  checkoutUrl: {
-    type: String,
     required: true,
   },
 })
@@ -29,38 +25,64 @@ const form = useForm({
   passport_file: null,
 })
 
+const nameFields = [
+  { key: 'first_name', label: 't-first-name', autocomplete: 'given-name', required: true },
+  { key: 'middle_name', label: 't-middle-name', autocomplete: 'additional-name' },
+  { key: 'last_name', label: 't-last-name', autocomplete: 'family-name', required: true },
+]
+
+const identityFields = [
+  { key: 'country', label: 't-country', autocomplete: 'country-name' },
+  { key: 'date_of_birth', label: 't-date-of-birth', autocomplete: 'bday', type: 'date' },
+  { key: 'place_of_birth', label: 't-place-of-birth' },
+  { key: 'passport_number', label: 't-passport-number' },
+].map(field => ({ ...field, required: true }))
+
+const profileForm = ref(null)
+const generalError = ref(null)
+const passportInput = ref(null)
 const passportDragging = ref(false)
-const passportName = ref('')
-const passportUploadError = ref('')
+const passportUploadError = ref(false)
 
-const handlePassport = event => {
-  const file = event.target.files?.[0] || null
-  if (event.target) event.target.value = ''
-  if (!file) return
-
-  const ext = file.name.split('.').pop()?.toLowerCase()
-  if (!['pdf', 'jpg', 'jpeg', 'png'].includes(ext) || file.size > 5 * 1024 * 1024) {
-    form.passport_file = null
-    passportName.value = ''
-    passportUploadError.value = 'Choose a PDF, JPG, or PNG file up to 5 MB.'
-    return
-  }
-
-  passportUploadError.value = ''
-  passportName.value = file.name
-  form.passport_file = file
+const selectPassport = file => {
+  form.clearErrors('passport_file')
+  const extension = file?.name.split('.').pop()?.toLowerCase()
+  passportUploadError.value = Boolean(
+    file && (!['pdf', 'jpg', 'jpeg', 'png'].includes(extension) || file.size > 5 * 1024 * 1024)
+  )
+  form.passport_file = passportUploadError.value ? null : file
 }
 
 const handlePassportDrop = event => {
   passportDragging.value = false
-  const file = event.dataTransfer?.files?.[0]
-  if (file) handlePassport({ target: { files: [file], value: '' } })
+  if (form.processing || !event.dataTransfer.files.length) return
+
+  const files = new DataTransfer()
+  files.items.add(event.dataTransfer.files[0])
+  passportInput.value.files = files.files
+  selectPassport(files.files[0])
+}
+
+const clearPassport = () => {
+  passportInput.value.value = ''
+  selectPassport(null)
+  passportInput.value.focus()
 }
 
 const submit = () => {
+  if (passportUploadError.value) {
+    passportInput.value.focus()
+    return
+  }
+
   form.post(route('learner-account.update'), {
     forceFormData: true,
     preserveScroll: true,
+    onError: async () => {
+      await nextTick()
+      const errorTarget = profileForm.value?.querySelector('[aria-invalid="true"]') || generalError.value
+      errorTarget?.focus()
+    },
   })
 }
 </script>
@@ -68,343 +90,373 @@ const submit = () => {
 <template>
   <Head :title="$t('t-complete-learner-profile')" />
 
-  <main class="profile-page">
-    <section class="profile-hero">
-      <div>
-        <span class="profile-badge">
-          <i class="ri-user-settings-line"></i>
-          {{ $t('t-learner-account') }}
-        </span>
-        <h1>{{ $t('t-complete-your-learner-profile') }}</h1>
-        <p>
-          {{ $t('t-learner-profile-requirement') }}
-        </p>
-      </div>
-    </section>
+  <section class="profile-page" aria-labelledby="learner-profile-title">
+    <header class="profile-intro">
+      <h1 id="learner-profile-title">{{ $t('t-complete-your-learner-profile') }}</h1>
+      <p>{{ $t('t-learner-profile-requirement') }}</p>
+    </header>
 
-    <section class="profile-shell">
-      <form class="profile-card" @submit.prevent="submit">
-        <header>
-          <span><i class="ri-id-card-line"></i></span>
-          <div>
-            <h2>{{ $t('t-account-information') }}</h2>
+    <form ref="profileForm" class="profile-form" :aria-busy="form.processing" @submit.prevent="submit">
+      <div class="profile-fields">
+        <section aria-labelledby="learner-account-title">
+          <header class="account-heading">
+            <h2 id="learner-account-title">{{ $t('t-account-information') }}</h2>
             <p>{{ learner.email }}</p>
+          </header>
+
+          <p v-if="form.errors.profile" ref="generalError" class="global-error" role="alert" tabindex="-1">
+            {{ form.errors.profile }}
+          </p>
+
+          <div
+            v-for="(fields, group) in [nameFields, identityFields]"
+            :key="group"
+            class="field-grid"
+            :class="{ 'name-grid': group === 0 }"
+          >
+            <div v-for="field in fields" :key="field.key" class="profile-field">
+              <label :for="field.key">
+                {{ $t(field.label) }}
+                <span v-if="!field.required" class="optional-label">({{ $t('t-optional') }})</span>
+              </label>
+              <input
+                :id="field.key"
+                v-model="form[field.key]"
+                :name="field.key"
+                :type="field.type || 'text'"
+                :autocomplete="field.autocomplete"
+                :maxlength="field.type ? undefined : 255"
+                :required="field.required"
+                :aria-invalid="Boolean(form.errors[field.key])"
+                :aria-describedby="form.errors[field.key] ? field.key + '-error' : undefined"
+                @input="form.clearErrors(field.key)"
+              >
+              <p v-if="form.errors[field.key]" :id="field.key + '-error'" class="field-error">
+                {{ form.errors[field.key] }}
+              </p>
+            </div>
           </div>
-        </header>
+        </section>
 
-        <div v-if="form.errors.profile" class="global-error">
-          {{ form.errors.profile }}
-        </div>
+        <section class="profile-upload" aria-labelledby="passport-file-label">
+          <h2><label id="passport-file-label" for="passport_file">{{ $t('t-passport-document') }}</label></h2>
+          <p v-if="learner.has_passport_file" class="passport-replacement">
+            {{ $t('t-passport-replacement-hint') }}
+          </p>
 
-        <div class="form-grid three-columns">
-          <label>
-            <span>{{ $t('t-first-name') }} *</span>
-            <input v-model="form.first_name" type="text" required>
-            <small v-if="form.errors.first_name">{{ form.errors.first_name }}</small>
-          </label>
-
-          <label>
-            <span>{{ $t('t-middle-name') }}</span>
-            <input v-model="form.middle_name" type="text">
-            <small v-if="form.errors.middle_name">{{ form.errors.middle_name }}</small>
-          </label>
-
-          <label>
-            <span>{{ $t('t-last-name') }} *</span>
-            <input v-model="form.last_name" type="text" required>
-            <small v-if="form.errors.last_name">{{ form.errors.last_name }}</small>
-          </label>
-        </div>
-
-        <div class="form-grid">
-          <label>
-            <span>{{ $t('t-country') }} *</span>
-            <input v-model="form.country" type="text" required>
-            <small v-if="form.errors.country">{{ form.errors.country }}</small>
-          </label>
-
-          <label>
-            <span>{{ $t('t-date-of-birth') }} *</span>
-            <input v-model="form.date_of_birth" type="date" required>
-            <small v-if="form.errors.date_of_birth">{{ form.errors.date_of_birth }}</small>
-          </label>
-
-          <label>
-            <span>{{ $t('t-place-of-birth') }} *</span>
-            <input v-model="form.place_of_birth" type="text" required>
-            <small v-if="form.errors.place_of_birth">{{ form.errors.place_of_birth }}</small>
-          </label>
-
-          <label>
-            <span>{{ $t('t-passport-number') }} *</span>
-            <input v-model="form.passport_number" type="text" required>
-            <small v-if="form.errors.passport_number">{{ form.errors.passport_number }}</small>
-          </label>
-
-          <label class="full-field">
-            <span>
-              {{ $t('t-passport-document') }}
-              <template v-if="!learner.has_passport_file">*</template>
-            </span>
+          <div
+            class="passport-picker"
+            :class="{ 'is-dragging': passportDragging }"
+            @dragenter.prevent="passportDragging = !form.processing"
+            @dragover.prevent="passportDragging = !form.processing"
+            @dragleave.prevent="passportDragging = false"
+            @drop.prevent="handlePassportDrop"
+          >
             <input
+              id="passport_file"
+              ref="passportInput"
+              name="passport_file"
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
-              :required="!learner.has_passport_file && !form.passport_file"
-              class="media-drop-target"
-              :class="{ 'is-dragging': passportDragging }"
-              @dragenter.prevent="passportDragging = true"
-              @dragover.prevent="passportDragging = true"
-              @dragleave.prevent="passportDragging = false"
-              @drop.prevent="handlePassportDrop"
-              @change="handlePassport"
+              :required="!learner.has_passport_file"
+              :disabled="form.processing"
+              :aria-invalid="Boolean(passportUploadError || form.errors.passport_file)"
+              :aria-describedby="passportUploadError || form.errors.passport_file ? 'passport-format passport-error' : 'passport-format'"
+              @change="selectPassport($event.target.files[0] || null)"
             >
-            <small v-if="passportName" class="selected-upload" role="status"><i class="ri-check-line" aria-hidden="true"></i> {{ passportName }}</small>
-            <small v-if="passportUploadError" class="upload-error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i> {{ passportUploadError }}</small>
-            <small v-if="form.errors.passport_file">{{ form.errors.passport_file }}</small>
-            <em v-else-if="learner.has_passport_file">
-              {{ $t('t-passport-replacement-hint') }}
-            </em>
-          </label>
-        </div>
+            <button
+              v-if="form.passport_file || passportUploadError"
+              type="button"
+              class="clear-passport"
+              :disabled="form.processing"
+              @click="clearPassport"
+            >
+              {{ $t('t-clear') }}
+            </button>
+          </div>
 
-        <div v-if="form.processing && form.progress" class="upload-progress" role="status" aria-live="polite">
-          <div class="d-flex justify-content-between small"><span>{{ passportName }}</span><strong>{{ form.progress.percentage }}%</strong></div>
-          <div class="progress" role="progressbar" :aria-valuenow="form.progress.percentage" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" :style="{ width: `${form.progress.percentage}%` }"></div></div>
-        </div>
+          <p id="passport-format" class="passport-format">{{ $t('t-passport-file-formats') }}</p>
+          <p
+            v-if="passportUploadError || form.errors.passport_file"
+            id="passport-error"
+            class="field-error"
+            role="alert"
+          >
+            {{ passportUploadError ? $t('t-passport-file-invalid') : form.errors.passport_file }}
+          </p>
 
+          <div v-if="form.processing && form.progress" class="upload-progress">
+            <progress
+              :value="form.progress.percentage"
+              max="100"
+              :aria-label="$t('t-passport-document')"
+            ></progress>
+            <span aria-hidden="true">{{ form.progress.percentage }}%</span>
+          </div>
+        </section>
+      </div>
+
+      <footer class="profile-actions">
         <button type="submit" :disabled="form.processing">
-          <i :class="form.processing ? 'ri-loader-4-line spinner' : 'ri-save-line'"></i>
           {{ form.processing ? $t('t-saving') : $t('t-save-and-continue-to-cart') }}
+          <i v-if="!form.processing" class="ri-arrow-right-line" aria-hidden="true"></i>
         </button>
-      </form>
-    </section>
-  </main>
+      </footer>
+    </form>
+  </section>
 </template>
 
 <style scoped>
-.media-drop-target { transition: border-color 140ms ease, background-color 140ms ease; }
-.media-drop-target.is-dragging { outline: 2px dashed var(--signal); outline-offset: 2px; background: rgba(31, 92, 255, 0.08); }
-.selected-upload { display: block; color: var(--success-deep); }
-.upload-error { display: block; color: var(--danger-deep); }
-.upload-progress .progress { height: 7px; }
-
 .profile-page {
-  min-height: 100vh;
-  padding: 112px 0 70px;
+  max-inline-size: 58rem;
+  margin-inline: auto;
+  padding: clamp(1.5rem, 4vw, 3rem) var(--course-gutter) 3rem;
+}
+
+.profile-intro {
+  margin-block-end: 1.5rem;
+}
+
+.profile-intro h1 {
+  margin: 0 0 0.5rem;
   color: var(--ink);
-  background: linear-gradient(180deg, var(--paper) 0%, var(--chalk) 55%, var(--paper) 100%);
+  font-size: clamp(1.65rem, 1.25rem + 1.5vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1.17;
+  letter-spacing: -0.025em;
 }
 
-.profile-hero {
-  padding: 44px 20px 112px;
-  color: var(--chalk);
-  text-align: center;
-  background: radial-gradient(ellipse at 74% 35%, rgba(56, 225, 255, 0.14), transparent 34%), var(--ink);
-}
-
-.profile-hero > div {
-  width: min(820px, 100%);
-  margin: 0 auto;
-}
-
-.profile-badge {
-  padding: 9px 14px;
-  border-radius: 10px;
-  color: var(--ink);
-  background: var(--chalk);
-  font-size: 12px;
-  font-weight: 900;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.profile-hero h1 {
-  margin: 18px 0 12px;
-  color: var(--chalk);
-  font-size: clamp(34px, 5vw, 52px);
-  font-weight: 900;
-}
-
-.profile-hero p {
-  margin: 0;
-  color: rgba(255, 255, 255, 0.92);
-  line-height: 1.7;
-}
-
-.profile-shell {
-  width: min(1040px, calc(100% - 32px));
-  margin: -58px auto 0;
-}
-
-.profile-card {
-  padding: clamp(20px, 4vw, 36px);
-  border: 1px solid var(--sand);
-  border-radius: 20px;
-  background: var(--chalk);
-  box-shadow: 0 22px 55px rgba(15, 23, 42, 0.11);
-}
-
-.profile-card header {
-  margin-bottom: 24px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--sand);
-  display: flex;
-  align-items: center;
-  gap: 13px;
-}
-
-.profile-card header > span {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  color: var(--signal);
-  background: var(--paper);
-  font-size: 23px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.profile-card h2 {
-  margin: 0 0 3px;
-  font-size: 22px;
-  font-weight: 900;
-}
-
-.profile-card header p {
+.profile-intro p {
+  max-inline-size: 62ch;
   margin: 0;
   color: var(--slate);
-  font-size: 12px;
+  line-height: 1.55;
 }
 
-.global-error {
-  margin-bottom: 16px;
-  padding: 12px;
-  border-radius: 11px;
-  color: var(--danger-deep);
-  background: rgba(255, 77, 77, 0.08);
+.profile-form {
+  border: 1px solid var(--sand);
+  border-radius: var(--course-panel-radius);
+  background: var(--chalk);
 }
 
-.form-grid {
-  margin-bottom: 18px;
+.profile-fields,
+.profile-actions {
+  padding: clamp(1rem, 3vw, 1.75rem);
+}
+
+.account-heading {
+  margin-block-end: 1.25rem;
+}
+
+.profile-form h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.account-heading p,
+.passport-replacement,
+.passport-format {
+  margin: 0.375rem 0 0;
+  color: var(--slate);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 1rem;
 }
 
-.form-grid.three-columns {
+.field-grid + .field-grid {
+  margin-block-start: 1rem;
+}
+
+.name-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.full-field {
-  grid-column: 1 / -1;
+.profile-field {
+  min-inline-size: 0;
 }
 
-label > span {
-  margin-bottom: 7px;
-  color: var(--slate);
-  font-size: 12px;
-  font-weight: 850;
+.profile-field label {
   display: block;
-}
-
-input {
-  width: 100%;
-  min-height: 47px;
-  padding: 0 13px;
-  border: 1px solid var(--sand);
-  border-radius: 12px;
+  margin-block-end: 0.375rem;
   color: var(--ink);
-  background: #fff;
+  font-size: 0.875rem;
+  font-weight: 650;
 }
 
-input[type='file'] {
-  padding: 10px 13px;
+.optional-label {
+  color: var(--slate);
+  font-weight: 400;
 }
 
-input:focus {
-  border-color: var(--signal);
-  box-shadow: 0 0 0 3px rgba(31, 92, 255, 0.14);
+.profile-field input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.875rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--slate);
+  border-radius: 0.5rem;
+  color: var(--ink);
+  background: var(--chalk);
+  font-size: 1rem;
 }
 
-input:focus-visible,
-.profile-card > button:focus-visible {
-  outline: 2px solid var(--signal);
+.profile-field input[aria-invalid="true"] {
+  border-color: var(--danger-deep);
+}
+
+.field-error,
+.global-error {
+  margin: 0.375rem 0 0;
+  color: var(--danger-deep);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.global-error {
+  margin-block-end: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--danger-deep);
+  border-radius: 0.5rem;
+}
+
+.profile-upload {
+  margin-block-start: 1.5rem;
+  padding-block-start: 1.25rem;
+  border-top: 1px solid var(--sand);
+}
+
+.passport-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block-start: 0.75rem;
+  padding: 0.5rem;
+  border: 1px solid var(--slate);
+  border-radius: 0.5rem;
+  background: var(--paper);
+}
+
+.passport-picker:has(input[aria-invalid="true"]) {
+  border-color: var(--danger-deep);
+}
+
+.passport-picker.is-dragging {
+  outline: 2px dashed var(--signal);
   outline-offset: 2px;
 }
 
-small {
-  margin-top: 6px;
-  color: var(--danger);
-  font-size: 11px;
-  display: block;
-}
-
-em {
-  margin-top: 7px;
+.passport-picker input {
+  flex: 1 1 13rem;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   color: var(--slate);
-  font-size: 11px;
-  font-style: normal;
-  display: block;
-}
-
-.profile-card > button {
-  width: 100%;
-  min-height: 52px;
-  margin-top: 7px;
-  border: 0;
-  border-radius: 14px;
-  color: var(--chalk);
-  background: var(--ink);
-  font-weight: 900;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
-.profile-card > button:hover:not(:disabled) {
-  background: var(--midnight);
+.passport-picker input::file-selector-button,
+.clear-passport,
+.profile-actions button {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.5rem;
+  font-weight: 650;
+  cursor: pointer;
 }
 
-.spinner {
-  animation: spin 0.8s linear infinite;
+.passport-picker input::file-selector-button {
+  margin-inline-end: 0.625rem;
+  border: 1px solid var(--slate);
+  color: var(--ink);
+  background: var(--chalk);
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.passport-picker input:not(:disabled):hover::file-selector-button {
+  background: var(--sand);
 }
 
-@media (max-width: 767.98px) {
-  .profile-page {
-    padding-top: 96px;
-  }
-
-  .profile-hero {
-    padding: 34px 20px 84px;
-  }
-
-  .profile-shell {
-    width: calc(100% - 20px);
-    margin-top: -45px;
-  }
-
-  .profile-card {
-    padding: 18px;
-    border-radius: 19px;
-  }
-
-  .form-grid,
-  .form-grid.three-columns {
-    grid-template-columns: 1fr;
-  }
-
-  .full-field {
-    grid-column: auto;
-  }
+.clear-passport {
+  border: 0;
+  background: transparent;
+  color: var(--signal-deep);
 }
 
-@media (min-width: 600px) and (max-width: 900px) {
-  .form-grid.three-columns {
+.clear-passport:hover:not(:disabled) {
+  background: var(--chalk);
+}
+
+.upload-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+}
+
+.upload-progress progress {
+  flex: 1;
+  block-size: 0.5rem;
+  accent-color: var(--signal-deep);
+}
+
+.profile-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-block: 1rem;
+  border-top: 1px solid var(--sand);
+}
+
+.profile-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 0;
+  color: var(--chalk);
+  background: var(--signal-deep);
+}
+
+.profile-actions button:is(:hover, :active):not(:disabled) {
+  background: var(--ink);
+}
+
+.profile-form :disabled,
+.passport-picker input:disabled::file-selector-button {
+  cursor: not-allowed;
+}
+
+.profile-actions button:disabled {
+  background: var(--slate);
+}
+
+@media (max-width: 43.99rem) {
+  .name-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .name-grid .profile-field:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 31.99rem) {
+  .field-grid,
+  .name-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-actions button {
+    inline-size: 100%;
   }
 }
 </style>

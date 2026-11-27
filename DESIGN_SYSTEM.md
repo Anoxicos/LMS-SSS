@@ -52,6 +52,7 @@ Use the shared `--ease-out` curve for future motion work. Respect `prefers-reduc
 ## Implemented surfaces
 
 - Public home, course list, course detail, login, registration, individual requests, learner account form, and anonymous navigation use the shared CSS tokens.
+- The SCORM viewer, slide viewer, and learner profile form share an in-flow header, Paper canvas, Chalk panels, and Signal focus rings. Keep course controls in the player and let supporting details stack below it on narrow screens.
 - Corporate admin Sass variables and dark sidebar use the shared Sass palette.
 - Setup and local preview instructions are in `SETUP.md`.
-
+- Use always the elgent setup and the instruction needs to be shortcuted and 

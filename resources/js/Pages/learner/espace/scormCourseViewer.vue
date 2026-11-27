@@ -4,7 +4,7 @@ import { Head, router } from '@inertiajs/vue3'
 
 import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import LayoutAnonyme from '@/Layouts/main-anonyme.vue'
+import LearnerWorkspace from '@/Layouts/learner-workspace.vue'
 import i18n from '@/i18n'
 
 const t = (...args) => i18n.global.t(...args)
@@ -15,7 +15,7 @@ import Swal from 'sweetalert2'
 
 defineOptions({
 
-  layout: LayoutAnonyme,
+  layout: LearnerWorkspace,
 
 })
 
@@ -34,6 +34,7 @@ const props = defineProps({
 const viewerShell = ref(null)
 
 const isFullscreen = ref(false)
+const isExpanded = ref(false)
 
 const iframeLoaded = ref(false)
 
@@ -360,19 +361,10 @@ const canGoToExam = computed(() => {
     trainingRequest.value?.can_access_course !== false
 })
 
-const finalExamActionLabel = computed(() => {
-  if (
-    isCourseProgressCompleted.value &&
-    !serverCompletionConfirmed.value &&
-    completionSyncInProgress.value
-  ) {
-    return t('ui-synchronizing')
-  }
-
-  return t('ui-final-exam')
-})
-
 const finalExamHelperText = computed(() => {
+  if (isExpired.value) return t('ui-expired')
+  if (attemptsRemaining.value <= 0) return t('t-no-attempts-remaining')
+
   if (
     isCourseProgressCompleted.value &&
     !serverCompletionConfirmed.value
@@ -380,7 +372,7 @@ const finalExamHelperText = computed(() => {
     return t('ui-saving-your-final-course-progress-before-the-exam-is-u')
   }
 
-  if (serverCompletionConfirmed.value) {
+  if (canGoToExam.value) {
     return t('ui-your-course-completion-is-synchronized-you-can-now-acc')
   }
 
@@ -402,24 +394,6 @@ const progressStatusLabel = computed(() => {
   }
 
   return t('ui-not-started')
-
-})
-
-const progressStatusIcon = computed(() => {
-
-  if (isCourseProgressCompleted.value) {
-
-    return 'ri-check-line'
-
-  }
-
-  if (formattedCourseProgress.value > 0) {
-
-    return 'ri-bar-chart-line'
-
-  }
-
-  return 'ri-play-line'
 
 })
 
@@ -1725,46 +1699,42 @@ const goToFinalExam = () => {
   )
 }
 
-const openPackageInNewTab = () => {
-
-  if (!launchUrl.value) return
-
-  window.open(launchUrl.value, '_blank', 'noopener,noreferrer')
-
+const toggleFullscreen = async () => {
+  if (isExpanded.value) {
+    isExpanded.value = false
+  } else if (isFullscreen.value) {
+    await document.exitFullscreen()
+  } else if (document.fullscreenEnabled && viewerShell.value?.requestFullscreen) {
+    try {
+      await viewerShell.value.requestFullscreen()
+    } catch {
+      expandPlayer()
+    }
+  } else {
+    expandPlayer()
+  }
 }
 
-const toggleFullscreen = async () => {
+const expandPlayer = () => {
+  isExpanded.value = true
+  viewerShell.value?.querySelector('.fullscreen-button')?.focus()
+}
 
-  if (!viewerShell.value) return
-
-  try {
-
-    if (!document.fullscreenElement) {
-
-      await viewerShell.value.requestFullscreen()
-
-      isFullscreen.value = true
-
-      return
-
-    }
-
-    await document.exitFullscreen()
-
-    isFullscreen.value = false
-
-  } catch (error) {
-
-    isFullscreen.value = false
-
+const handleExpandedEscape = event => {
+  if (event.key === 'Escape' && isExpanded.value) {
+    isExpanded.value = false
+    viewerShell.value?.querySelector('.fullscreen-button')?.focus()
   }
+}
 
+const keepExpandedFocus = event => {
+  if (isExpanded.value && !viewerShell.value?.contains(event.target)) {
+    viewerShell.value?.querySelector('.fullscreen-button')?.focus()
+  }
 }
 
 const handleFullscreenChange = () => {
-
-  isFullscreen.value = Boolean(document.fullscreenElement)
-
+  isFullscreen.value = document.fullscreenElement === viewerShell.value
 }
 
 const handleIframeLoad = () => {
@@ -1785,6 +1755,8 @@ onBeforeMount(() => {
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  document.addEventListener('keydown', handleExpandedEscape)
+  document.addEventListener('focusin', keepExpandedFocus)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   window.addEventListener('pagehide', handlePageHide)
 
@@ -1816,6 +1788,8 @@ onBeforeUnmount(() => {
   uninstallScormApi()
 
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  document.removeEventListener('keydown', handleExpandedEscape)
+  document.removeEventListener('focusin', keepExpandedFocus)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   window.removeEventListener('pagehide', handlePageHide)
 
@@ -1824,2417 +1798,474 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Head :title="course.title || $t('ui-scorm-course')" />
 
-  <Head :title="`${course.title || $t('ui-scorm-course')} - ${$t('ui-course-viewer')}`" />
+  <section class="scorm-viewer-page" aria-labelledby="scorm-course-title">
+    <header class="scorm-heading" :inert="isExpanded">
+      <button type="button" class="back-link" @click="goBackToCourses">
+        <i class="ri-arrow-left-line" aria-hidden="true"></i>
+        {{ $t('ui-back-to-my-courses') }}
+      </button>
+      <h1 id="scorm-course-title">{{ course.title || $t('ui-scorm-course') }}</h1>
+    </header>
 
-  <section class="scorm-viewer-page">
-
-    <div class="scorm-topbar">
-
-      <div class="topbar-left">
-
-        <button
-
-          type="button"
-
-          class="icon-btn back"
-
-          :title="$t('ui-back-to-my-courses')"
-
-          @click="goBackToCourses"
-
-        >
-
-          <i class="ri-arrow-left-line"></i>
-
-        </button>
-
-        <div class="course-heading">
-
-          <h1>{{ course.title || 'SCORM Course' }}</h1>
-
-        </div>
-
-      </div>
-
-      <div class="topbar-actions">
-
-        <button
-
-          type="button"
-
-          class="icon-btn"
-
-          :title="$t('ui-toggle-fullscreen')"
-
-          :disabled="!packageAvailable"
-
-          @click="toggleFullscreen"
-
-        >
-
-          <i :class="isFullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i>
-
-        </button>
-
-        <button
-
-          type="button"
-
-          class="exam-btn"
-
-          :disabled="!canGoToExam"
-
-          @click="goToFinalExam"
-
-        >
-
-          <i class="ri-file-list-3-line"></i>
-
-          <span>{{ finalExamActionLabel }}</span>
-
-          <small>{{ attemptsRemaining }} {{ $t('ui-attempt-s') }}</small>
-
-        </button>
-
-      </div>
-
-    </div>
-
-    <div class="scorm-body">
-
-      <aside class="course-sidebar">
-
-        <div class="sidebar-cover">
-
-          <img
-
-            v-if="course.image_url"
-
-            :src="course.image_url"
-
-            :alt="course.title || 'Course image'"
-
-          />
-
-          <div v-else class="cover-fallback">
-
-            <i class="ri-file-zip-line"></i>
-
+    <div class="scorm-grid">
+      <section
+        ref="viewerShell"
+        class="package-shell"
+        :class="{ 'is-expanded': isExpanded }"
+        :role="isExpanded ? 'dialog' : undefined"
+        :aria-modal="isExpanded ? 'true' : undefined"
+        :aria-label="$t('ui-course-viewer')"
+      >
+        <div class="package-toolbar">
+          <div class="package-progress" :class="{ 'is-complete': isCourseProgressCompleted }">
+            <span id="scorm-progress-label">{{ $t('t-course-progress') }}</span>
+            <strong>{{ formattedCourseProgress }}%</strong>
+            <div
+              class="package-progress-track"
+              role="progressbar"
+              aria-labelledby="scorm-progress-label"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-valuenow="formattedCourseProgress"
+              :aria-valuetext="formattedCourseProgress + '% · ' + progressStatusLabel"
+            >
+              <div :style="{ width: formattedCourseProgress + '%' }"></div>
+            </div>
           </div>
-
-        </div>
-
-        <div class="sidebar-content">
-
-          <div class="category-line">
-
-            <i class="ri-folder-line"></i>
-
-            {{ course.category?.name || 'SCORM course' }}
-
-          </div>
-
-          <h2>{{ course.scorm_title || course.title || '-' }}</h2>
-
-          <p>
-
-            {{ course.description || 'No course description is available.' }}
-
-          </p>
-
-          <div class="meta-list">
-
-            <div class="meta-row">
-
-              <span>
-
-                <i class="ri-global-line"></i>
-
-                {{ $t('ui-language') }}
-
-              </span>
-
-              <strong>{{ course.language || '-' }}</strong>
-
-            </div>
-
-            <div class="meta-row">
-
-              <span>
-
-                <i class="ri-computer-line"></i>
-
-                {{ $t('ui-training-type-label') }}
-
-              </span>
-
-              <strong>{{ course.training_type || '-' }}</strong>
-
-            </div>
-
-            <div class="meta-row">
-
-              <span>
-
-                <i class="ri-bar-chart-line"></i>
-
-                {{ $t('ui-course-type') }}
-
-              </span>
-
-              <strong>{{ course.skill_level || '-' }}</strong>
-
-            </div>
-
-            <div v-if="trainingRequest" class="meta-row">
-
-              <span>
-
-                <i class="ri-calendar-check-line"></i>
-
-                {{ $t('ui-training-period') }}
-
-              </span>
-
-              <strong>{{ trainingPeriodLabel }}</strong>
-
-            </div>
-
-            <div v-if="props.enrollment.expired_at || props.enrollment.duree_validite_formation" class="meta-row">
-
-              <span>
-
-                <i :class="isExpired ? 'ri-calendar-close-line' : 'ri-calendar-check-line'"></i>
-
-                {{ $t('ui-validity') }}
-
-              </span>
-
-              <strong>
-
-                {{ props.enrollment.expired_at
-
-                  ? `${isExpired ? 'Expired' : 'Until'} ${formatTrainingDate(String(props.enrollment.expired_at).slice(0, 10))}`
-
-                  : `${props.enrollment.duree_validite_formation} month(s)` }}
-
-              </strong>
-
-            </div>
-
-          </div>
-
-          <div
-
-            v-if="trainingRequest?.accreditations?.length"
-
-            class="viewer-accreditations"
-
-          >
-
-            <span class="viewer-accreditations-title">
-
-              <i class="ri-shield-check-line"></i>
-
-              {{ $t('ui-requested-approvals') }}
-
-            </span>
-
-            <div class="viewer-accreditation-list">
-
-              <span
-
-                v-for="accreditation in trainingRequest.accreditations"
-
-                :key="accreditation.id"
-
-              >
-
-                {{ accreditation.name }}
-
-              </span>
-
-            </div>
-
-          </div>
-
-          <div
-
-            class="completion-note"
-
-            :class="{ completed: isCourseProgressCompleted }"
-
-          >
-
-            <div class="note-icon">
-
-              <i
-
-                :class="
-
-                  isCourseProgressCompleted
-
-                    ? 'ri-checkbox-circle-fill'
-
-                    : 'ri-lock-2-line'
-
-                "
-
-              ></i>
-
-            </div>
-
-            <div>
-
-              <strong>
-
-                {{
-
-                  isCourseProgressCompleted
-
-                    ? 'Course completed'
-
-                    : 'Final exam locked'
-
-                }}
-
-              </strong>
-
-              <p>
-
-                {{
-
-                  isCourseProgressCompleted
-
-                    ? finalExamHelperText
-
-                    : 'Complete the entire SCORM course to unlock the final exam.'
-
-                }}
-
-              </p>
-
-            </div>
-
-          </div>
-
           <button
-
+            v-if="packageAvailable"
             type="button"
-
-            class="sidebar-exam-btn"
-
-            :disabled="!canGoToExam"
-
-            @click="goToFinalExam"
-
+            class="fullscreen-button"
+            :aria-label="$t('ui-toggle-fullscreen')"
+            :aria-pressed="isFullscreen || isExpanded"
+            :title="$t('ui-toggle-fullscreen')"
+            @click="toggleFullscreen"
           >
-
-            <i class="ri-edit-circle-line"></i>
-
-            {{ finalExamActionLabel === 'Synchronizing...' ? 'Synchronizing completion...' : 'Go to final exam' }}
-
+            <i :class="isFullscreen || isExpanded ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true"></i>
           </button>
-
         </div>
 
-      </aside>
-
-      <main ref="viewerShell" class="package-shell">
-
-        <div class="package-header">
-
-          <div
-
-            class="package-progress-panel compact"
-
-            :class="{ completed: isCourseProgressCompleted }"
-
-          >
-
-            <div class="compact-progress-heading">
-
-              <span>
-
-                <i :class="progressStatusIcon"></i>
-
-                {{ $t('ui-progress') }}
-
-              </span>
-
-              <strong>{{ formattedCourseProgress }}%</strong>
-
-            </div>
-
-            <div class="package-progress-track">
-
-              <div
-
-                class="package-progress-bar"
-
-                :style="{ width: `${formattedCourseProgress}%` }"
-
-              ></div>
-
-            </div>
-
-          </div>
-
-        </div>
-
-        <div v-if="packageAvailable && apiReady" class="iframe-wrap">
-
-          <div v-if="!iframeLoaded" class="package-loader">
-
-            <span class="spinner-border" role="status"></span>
-
+        <div v-if="packageAvailable" class="package-stage" :aria-busy="!iframeLoaded">
+          <div v-if="!iframeLoaded" class="package-state package-loader" role="status">
+            <span class="spinner-border" aria-hidden="true"></span>
             <p>{{ $t('ui-loading-scorm-package') }}</p>
-
           </div>
-
           <iframe
-
+            v-if="apiReady"
             :src="launchUrl"
-
-            :title="course.title || 'SCORM package'"
-
+            :title="course.title || $t('ui-scorm-course')"
             allow="fullscreen; autoplay"
-
             sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-presentation"
-
             @load="handleIframeLoad"
-
           ></iframe>
-
         </div>
+        <div v-else class="package-state package-stage">
+          <i class="ri-file-warning-line" aria-hidden="true"></i>
+          <h2>{{ $t('ui-scorm-package-unavailable') }}</h2>
+          <p>{{ $t('ui-the-launch-file-could-not-be-found-please-contact-an-administrator') }}</p>
+        </div>
+      </section>
 
-        <div v-else class="package-empty">
-
-          <div class="empty-icon">
-
-            <i class="ri-file-warning-line"></i>
-
-          </div>
-
-          <h3>{{ $t('ui-scorm-package-unavailable') }}</h3>
-
-          <p>
-
-            {{ $t('ui-the-launch-file-could-not-be-found-please-contact-an-administrator') }}
-
-          </p>
-
-          <button type="button" @click="goBackToCourses">
-
-            <i class="ri-arrow-left-line"></i>
-
-            {{ $t('ui-back-to-my-courses') }}
-
+      <aside class="course-sidebar" aria-labelledby="scorm-course-details" :inert="isExpanded">
+        <section class="exam-status">
+          <h2>{{ $t('ui-final-exam') }}</h2>
+          <p>{{ finalExamHelperText }}</p>
+          <p class="exam-attempts">{{ $t('t-attempts-remaining') }} <strong>{{ attemptsRemaining }}</strong></p>
+          <button v-if="canGoToExam" type="button" class="exam-button" @click="goToFinalExam">
+            {{ $t('ui-go-to-final-exam') }}
+            <i class="ri-arrow-right-line" aria-hidden="true"></i>
           </button>
+          <span v-else-if="completionSyncInProgress" class="exam-attempts" role="status">
+            {{ $t('ui-synchronizing') }}
+          </span>
+        </section>
 
-        </div>
-
-      </main>
-
+        <section class="course-details">
+          <h2 id="scorm-course-details">{{ $t('ui-course-details') }}</h2>
+          <img v-if="course.image_url" class="course-cover" :src="course.image_url" alt="" />
+          <p v-if="course.description" class="course-description">{{ course.description }}</p>
+          <dl class="course-facts">
+            <div v-if="course.category?.name">
+              <dt>{{ $t('ui-category') }}</dt>
+              <dd>{{ course.category.name }}</dd>
+            </div>
+            <div v-if="course.language">
+              <dt>{{ $t('ui-language') }}</dt>
+              <dd>{{ course.language }}</dd>
+            </div>
+            <div v-if="course.training_type">
+              <dt>{{ $t('ui-training-type-label') }}</dt>
+              <dd>{{ course.training_type }}</dd>
+            </div>
+            <div v-if="course.skill_level">
+              <dt>{{ $t('ui-course-type') }}</dt>
+              <dd>{{ course.skill_level }}</dd>
+            </div>
+            <div v-if="trainingRequest">
+              <dt>{{ $t('ui-training-period') }}</dt>
+              <dd>{{ trainingPeriodLabel }}</dd>
+            </div>
+            <div v-if="enrollment.expired_at || enrollment.duree_validite_formation">
+              <dt>{{ $t(isExpired ? 'ui-expired' : 'ui-validity') }}</dt>
+              <dd>
+                {{ enrollment.expired_at
+                  ? formatTrainingDate(String(enrollment.expired_at).slice(0, 10))
+                  : $t('t-validity-months', { count: enrollment.duree_validite_formation }, Number(enrollment.duree_validite_formation)) }}
+              </dd>
+            </div>
+          </dl>
+          <div v-if="trainingRequest?.accreditations?.length" class="course-approvals">
+            <h3>{{ $t('ui-requested-approvals') }}</h3>
+            <ul>
+              <li v-for="accreditation in trainingRequest.accreditations" :key="accreditation.id">
+                {{ accreditation.name }}
+              </li>
+            </ul>
+          </div>
+        </section>
+      </aside>
     </div>
-
   </section>
-
 </template>
 
 <style scoped>
-
 .scorm-viewer-page {
-
-  --topbar-height: 76px;
-
-  min-height: calc(100dvh - 82px - 58px);
-
-  height: calc(100dvh - 82px - 58px);
-
-  background: #f4f7fb;
-
-  display: grid;
-
-  grid-template-rows: var(--topbar-height) minmax(0, 1fr);
-
-  overflow: hidden;
-
+  max-inline-size: 120rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 2vw, 1.75rem) var(--course-gutter) var(--course-gutter);
 }
 
-.scorm-topbar {
-
-  min-width: 0;
-
-  padding: 10px 18px;
-
-  border-bottom: 1px solid #e7ecf3;
-
-  background: #ffffff;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  gap: 16px;
-
+.scorm-heading {
+  margin-block-end: 1.25rem;
 }
 
-.topbar-left,
-
-.topbar-actions,
-
-.course-kicker {
-
-  display: flex;
-
-  align-items: center;
-
-}
-
-.topbar-left {
-
-  min-width: 0;
-
-  gap: 12px;
-
-}
-
-.topbar-actions {
-
-  flex-shrink: 0;
-
-  gap: 9px;
-
-}
-
-.icon-btn {
-
-  width: 42px;
-
-  height: 42px;
-
-  min-width: 42px;
-
-  border: 1px solid #e5eaf2;
-
-  border-radius: 13px;
-
-  background: #ffffff;
-
-  color: #405189;
-
+.back-link {
   display: inline-flex;
-
   align-items: center;
-
-  justify-content: center;
-
-}
-
-.icon-btn.back {
-
-  border-color: transparent;
-
-  background: #071126;
-
-  color: #ffffff;
-
-}
-
-.icon-btn:disabled {
-
-  opacity: 0.45;
-
-}
-
-.icon-btn i {
-
-  font-size: 19px;
-
-}
-
-.course-heading {
-
-  min-width: 0;
-
-}
-
-.course-kicker {
-
-  gap: 7px;
-
-  margin-bottom: 4px;
-
-}
-
-.format-badge,
-
-.access-badge {
-
-  min-height: 23px;
-
-  padding: 3px 8px;
-
-  border-radius: 999px;
-
-  font-size: 9px;
-
-  font-weight: 900;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 5px;
-
-}
-
-.format-badge {
-
-  color: #405189;
-
-  background: rgba(104, 124, 254, 0.1);
-
-}
-
-.access-badge {
-
-  color: #087f6f;
-
-  background: rgba(10, 179, 156, 0.1);
-
-}
-
-.course-heading h1 {
-
-  max-width: 700px;
-
-  margin: 0;
-
-  color: #071126;
-
-  font-size: 19px;
-
-  font-weight: 900;
-
-  white-space: nowrap;
-
-  overflow: hidden;
-
-  text-overflow: ellipsis;
-
-}
-
-.exam-btn {
-
-  height: 44px;
-
-  padding: 0 14px;
-
-  border: none;
-
-  border-radius: 13px;
-
-  color: #ffffff;
-
-  background: linear-gradient(135deg, #687cfe 0%, #405189 100%);
-
-  box-shadow: 0 9px 20px rgba(104, 124, 254, 0.24);
-
-  font-size: 11px;
-
-  font-weight: 900;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 7px;
-
-}
-
-.exam-btn small {
-
-  padding-left: 7px;
-
-  border-left: 1px solid rgba(255, 255, 255, 0.28);
-
-  font-size: 9px;
-
-}
-
-.exam-btn:disabled,
-
-.sidebar-exam-btn:disabled {
-
-  opacity: 0.55;
-
-  cursor: not-allowed;
-
-}
-
-.scorm-body {
-
-  min-height: 0;
-
-  padding: 12px;
-
-  display: grid;
-
-  grid-template-columns: 300px minmax(0, 1fr);
-
-  gap: 12px;
-
-  overflow: hidden;
-
-}
-
-.course-sidebar,
-
-.package-shell {
-
-  min-height: 0;
-
-  border: 1px solid #e5eaf2;
-
-  border-radius: 20px;
-
-  background: #ffffff;
-
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
-
-  overflow: hidden;
-
-}
-
-.course-sidebar {
-
-  overflow-y: auto;
-
-}
-
-.sidebar-cover {
-
-  height: 155px;
-
-  background: #eef2f7;
-
-}
-
-.sidebar-cover img {
-
-  width: 100%;
-
-  height: 100%;
-
-  object-fit: cover;
-
-}
-
-.cover-fallback {
-
-  width: 100%;
-
-  height: 100%;
-
-  color: #ffffff;
-
-  background: linear-gradient(135deg, #9bdceb 0%, #0d8fe9 100%);
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-}
-
-.cover-fallback i {
-
-  font-size: 54px;
-
-}
-
-.sidebar-content {
-
-  padding: 17px;
-
-}
-
-.category-line {
-
-  margin-bottom: 7px;
-
-  color: #0d8fe9;
-
-  font-size: 11px;
-
-  font-weight: 900;
-
-  display: flex;
-
-  align-items: center;
-
-  gap: 5px;
-
-}
-
-.sidebar-content h2 {
-
-  margin: 0 0 7px;
-
-  color: #071126;
-
-  font-size: 18px;
-
-  font-weight: 900;
-
-  line-height: 1.3;
-
-}
-
-.sidebar-content > p {
-
-  margin: 0 0 14px;
-
-  color: #64748b;
-
-  font-size: 11px;
-
-  line-height: 1.55;
-
-}
-
-.meta-list {
-
-  display: grid;
-
-  gap: 7px;
-
-}
-
-.meta-row {
-
-  min-height: 38px;
-
-  padding: 7px 9px;
-
-  border: 1px solid #edf1f6;
-
-  border-radius: 11px;
-
-  background: #fbfcfe;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  gap: 8px;
-
-}
-
-.meta-row span {
-
-  color: #64748b;
-
-  font-size: 10px;
-
-  font-weight: 800;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 5px;
-
-}
-
-.meta-row span i {
-
-  color: #687cfe;
-
-}
-
-.meta-row strong {
-
-  color: #071126;
-
-  font-size: 10px;
-
-  font-weight: 900;
-
-  text-align: right;
-
-}
-
-.direct-access-note {
-
-  margin-top: 12px;
-
-  padding: 10px;
-
-  border: 1px solid rgba(10, 179, 156, 0.18);
-
-  border-radius: 12px;
-
-  background: rgba(10, 179, 156, 0.07);
-
-  display: flex;
-
-  align-items: flex-start;
-
-  gap: 8px;
-
-}
-
-.note-icon {
-
-  width: 30px;
-
-  height: 30px;
-
-  min-width: 30px;
-
-  border-radius: 9px;
-
-  color: #ffffff;
-
-  background: #0ab39c;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-}
-
-.direct-access-note strong {
-
-  display: block;
-
-  margin-bottom: 2px;
-
-  color: #087f6f;
-
-  font-size: 10px;
-
-  font-weight: 900;
-
-}
-
-.direct-access-note p {
-
-  margin: 0;
-
-  color: #397b72;
-
-  font-size: 9px;
-
-  line-height: 1.45;
-
-}
-
-.completion-note {
-
-  margin-top: 12px;
-
-  padding: 11px;
-
-  border: 1px solid rgba(240, 101, 72, 0.2);
-
-  border-radius: 12px;
-
-  background: rgba(240, 101, 72, 0.08);
-
-  display: flex;
-
-  align-items: flex-start;
-
-  gap: 9px;
-
-}
-
-.completion-note .note-icon {
-
-  width: 32px;
-
-  height: 32px;
-
-  min-width: 32px;
-
-  border-radius: 9px;
-
-  color: #ffffff;
-
-  background: #f06548;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-}
-
-.completion-note strong {
-
-  display: block;
-
-  margin-bottom: 3px;
-
-  color: #b42318;
-
-  font-size: 11px;
-
-  font-weight: 900;
-
-}
-
-.completion-note p {
-
-  margin: 0;
-
-  color: #8a3c32;
-
-  font-size: 10px;
-
-  line-height: 1.45;
-
-}
-
-.completion-note.completed {
-
-  border-color: rgba(10, 179, 156, 0.2);
-
-  background: rgba(10, 179, 156, 0.08);
-
-}
-
-.completion-note.completed .note-icon {
-
-  background: #0ab39c;
-
-}
-
-.completion-note.completed strong {
-
-  color: #087f6f;
-
-}
-
-.completion-note.completed p {
-
-  color: #397b72;
-
-}
-
-.sidebar-exam-btn {
-
-  width: 100%;
-
-  height: 42px;
-
-  margin-top: 12px;
-
-  border: none;
-
-  border-radius: 12px;
-
-  color: #ffffff;
-
-  background: #071126;
-
-  font-size: 11px;
-
-  font-weight: 900;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-  gap: 7px;
-
-}
-
-.package-shell {
-
-  display: grid;
-
-  grid-template-rows: 92px minmax(0, 1fr);
-
-}
-
-.package-shell:fullscreen {
-
-  width: 100vw;
-
-  height: 100vh;
-
-  border: none;
-
-  border-radius: 0;
-
-}
-
-.package-header {
-
-  padding: 9px 15px;
-
-  border-bottom: 1px solid #e8edf4;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  gap: 12px;
-
-}
-
-.package-header span {
-
-  display: block;
-
-  color: #687cfe;
-
-  font-size: 9px;
-
-  font-weight: 900;
-
-  text-transform: uppercase;
-
-  letter-spacing: 0.05em;
-
-}
-
-.package-header strong {
-
-  display: block;
-
-  max-width: 600px;
-
-  margin-top: 2px;
-
-  color: #071126;
-
-  font-size: 12px;
-
-  white-space: nowrap;
-
-  overflow: hidden;
-
-  text-overflow: ellipsis;
-
-}
-
-.package-status {
-
-  padding: 6px 9px;
-
-  border-radius: 999px;
-
-  font-size: 10px;
-
-  font-weight: 900;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 5px;
-
-}
-
-.package-status.available {
-
-  color: #087f6f;
-
-  background: rgba(10, 179, 156, 0.1);
-
-}
-
-.package-status.missing {
-
-  color: #b42318;
-
-  background: rgba(240, 101, 72, 0.1);
-
-}
-
-.iframe-wrap {
-
-  position: relative;
-
-  min-height: 0;
-
-  background: #f8fafc;
-
-}
-
-.iframe-wrap iframe {
-
-  width: 100%;
-
-  height: 100%;
-
+  gap: 0.5rem;
+  min-block-size: 2.75rem;
+  padding: 0 0.375rem;
+  margin-inline-start: -0.375rem;
   border: 0;
-
-  background: #ffffff;
-
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--signal-deep);
+  font-weight: 650;
+  cursor: pointer;
 }
 
-.package-loader,
+.back-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
 
-.package-empty {
+.scorm-heading h1 {
+  max-inline-size: 62ch;
+  margin: 0.125rem 0 0;
+  color: var(--ink);
+  font-size: clamp(1.35rem, 1rem + 1.1vw, 2rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
 
-  position: absolute;
+.scorm-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(1rem, 1.5vw, 1.5rem);
+}
 
-  inset: 0;
+.package-shell,
+.course-sidebar {
+  min-inline-size: 0;
+  border: 1px solid var(--sand);
+  border-radius: var(--course-panel-radius);
+  background: var(--chalk);
+}
 
-  background: #f8fafc;
-
+.package-toolbar {
   display: flex;
-
-  flex-direction: column;
-
   align-items: center;
+  gap: clamp(0.75rem, 2vw, 1.5rem);
+  min-block-size: 4rem;
+  padding: 0.625rem clamp(0.75rem, 1.5vw, 1.25rem);
+}
 
-  justify-content: center;
+.package-progress {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: auto auto minmax(2rem, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--slate);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
 
-  gap: 10px;
+.package-progress strong,
+.exam-attempts strong,
+.course-facts dd {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
 
+.package-progress strong {
+  font-size: 1.125rem;
+}
+
+.package-progress-track {
+  block-size: 0.375rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--sand);
+}
+
+.package-progress-track > div {
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--signal-deep);
+  transition: width 180ms var(--ease-out);
+}
+
+.is-complete strong {
+  color: var(--success-deep);
+}
+
+.is-complete .package-progress-track > div {
+  background: var(--success-deep);
+}
+
+.fullscreen-button,
+.exam-button {
+  min-block-size: 2.75rem;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.fullscreen-button {
+  flex: none;
+  inline-size: 2.75rem;
+  border: 1px solid var(--slate);
+  background: var(--chalk);
+  color: var(--ink);
+  font-size: 1.25rem;
+}
+
+.fullscreen-button:is(:hover, :active) {
+  background: var(--paper);
+}
+
+.package-stage {
+  position: relative;
+  block-size: clamp(22rem, 70svh, 42rem);
+  overflow: hidden;
+  border-radius: 0 0 calc(var(--course-panel-radius) - 1px) calc(var(--course-panel-radius) - 1px);
+  background: var(--ink);
+}
+
+.package-stage iframe {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+  background: var(--chalk);
+}
+
+.package-state {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  color: var(--chalk);
+  text-align: center;
+}
+
+.package-state h2,
+.package-state p {
+  margin: 0;
+  color: inherit;
+}
+
+.package-state h2 {
+  font-size: 1.125rem;
+}
+
+.package-state p {
+  max-inline-size: 36ch;
+  color: var(--mist);
+}
+
+.package-state > i {
+  color: var(--jet);
+  font-size: 1.5rem;
 }
 
 .package-loader {
-
-  z-index: 2;
-
-  color: #64748b;
-
-}
-
-.package-empty {
-
-  position: static;
-
-  padding: 30px;
-
-  text-align: center;
-
-}
-
-.empty-icon {
-
-  width: 68px;
-
-  height: 68px;
-
-  border-radius: 21px;
-
-  color: #f06548;
-
-  background: rgba(240, 101, 72, 0.1);
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-}
-
-.empty-icon i {
-
-  font-size: 31px;
-
-}
-
-.package-empty h3 {
-
-  margin: 0;
-
-  color: #071126;
-
-  font-size: 20px;
-
-  font-weight: 900;
-
-}
-
-.package-empty p {
-
-  max-width: 430px;
-
-  margin: 0;
-
-  color: #64748b;
-
-}
-
-.package-empty button {
-
-  height: 40px;
-
-  padding: 0 14px;
-
-  border: none;
-
-  border-radius: 11px;
-
-  color: #ffffff;
-
-  background: #071126;
-
-  font-weight: 900;
-
-  display: flex;
-
-  align-items: center;
-
-  gap: 7px;
-
-}
-
-@media (max-width: 991.98px) {
-
-  .scorm-viewer-page {
-
-    height: auto;
-
-    min-height: calc(100dvh - 82px - 58px);
-
-    overflow: visible;
-
-  }
-
-  .scorm-topbar {
-
-    align-items: flex-start;
-
-  }
-
-  .access-badge,
-
-  .exam-btn small {
-
-    display: none;
-
-  }
-
-  .scorm-body {
-
-    min-height: calc(100dvh - 82px - 58px - var(--topbar-height));
-
-    grid-template-columns: 1fr;
-
-    overflow: visible;
-
-  }
-
-  .course-sidebar {
-
-    display: none;
-
-  }
-
-  .package-shell {
-
-    min-height: calc(100dvh - 82px - 58px - var(--topbar-height) - 24px);
-
-  }
-
-}
-
-@media (max-width: 575.98px) {
-
-  .scorm-viewer-page {
-
-    --topbar-height: 68px;
-
-  }
-
-  .scorm-topbar {
-
-    padding: 8px 9px;
-
-  }
-
-  .course-kicker {
-
-    display: none;
-
-  }
-
-  .course-heading h1 {
-
-    max-width: 155px;
-
-    font-size: 14px;
-
-  }
-
-  .topbar-actions {
-
-    gap: 5px;
-
-  }
-
-  .icon-btn {
-
-    width: 36px;
-
-    height: 36px;
-
-    min-width: 36px;
-
-    border-radius: 10px;
-
-  }
-
-  .exam-btn {
-
-    width: 38px;
-
-    height: 38px;
-
-    padding: 0;
-
-    justify-content: center;
-
-  }
-
-  .exam-btn span {
-
-    display: none;
-
-  }
-
-  .scorm-body {
-
-    padding: 6px;
-
-  }
-
-  .package-shell {
-
-    border-radius: 14px;
-
-  }
-
-  .package-header {
-
-    padding: 7px 10px;
-
-  }
-
-}
-
-
-
-
-
-.package-progress-panel {
-
-  min-width: 0;
-
-  flex: 1;
-
-  display: grid;
-
-  grid-template-columns: minmax(155px, auto) minmax(220px, 1fr) auto;
-
-  align-items: center;
-
-  gap: 18px;
-
-  padding: 12px 14px;
-
-  border: 1px solid rgba(23, 111, 157, 0.16);
-
-  border-radius: 16px;
-
-  background: linear-gradient(
-
-    135deg,
-
-    rgba(36, 87, 117, 0.055) 0%,
-
-    rgba(23, 111, 157, 0.055) 52%,
-
-    rgba(13, 143, 233, 0.07) 100%
-
-  );
-
-}
-
-.package-progress-panel.completed {
-
-  border-color: rgba(10, 179, 156, 0.22);
-
-  background: linear-gradient(
-
-    135deg,
-
-    rgba(10, 179, 156, 0.06) 0%,
-
-    rgba(8, 127, 111, 0.08) 100%
-
-  );
-
-}
-
-.package-progress-identity {
-
-  min-width: 0;
-
-  display: flex;
-
-  align-items: center;
-
-}
-
-.package-progress-copy {
-
-  min-width: 0;
-
-}
-
-.package-progress-copy span,
-
-.package-progress-copy strong {
-
-  display: block;
-
-}
-
-.package-progress-label {
-
-  width: fit-content;
-
-  margin-bottom: 4px;
-
-  color: #526579;
-
-  font-size: 9px;
-
-  font-weight: 900;
-
-  text-transform: uppercase;
-
-  letter-spacing: 0.055em;
-
-  display: inline-flex !important;
-
-  align-items: center;
-
-  gap: 6px;
-
-}
-
-.package-progress-label i {
-
-  width: 22px;
-
-  height: 22px;
-
-  min-width: 22px;
-
-  border: 1px solid rgba(23, 111, 157, 0.18);
-
-  border-radius: 7px;
-
-  color: #176f9d;
-
-  background: rgba(23, 111, 157, 0.08);
-
-  font-size: 13px;
-
-  line-height: 1;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-}
-
-.package-progress-panel.completed .package-progress-label i {
-
-  border-color: rgba(10, 179, 156, 0.22);
-
-  color: #087f6f;
-
-  background: rgba(10, 179, 156, 0.1);
-
-}
-
-.package-progress-copy strong {
-
-  padding-left: 28px;
-
-  color: #071126;
-
-  font-size: 13px;
-
-  font-weight: 950;
-
-  white-space: nowrap;
-
-  overflow: hidden;
-
-  text-overflow: ellipsis;
-
-}
-
-.package-progress-meter {
-
-  min-width: 0;
-
-}
-
-.package-progress-track {
-
-  height: 10px;
-
-  border-radius: 999px;
-
-  background: #e5ecf3;
-
-  overflow: hidden;
-
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
-
-}
-
-.package-progress-bar {
-
-  position: relative;
-
-  height: 100%;
-
-  min-width: 0;
-
-  border-radius: inherit;
-
-  background: linear-gradient(90deg, #245775 0%, #176f9d 48%, #0d8fe9 100%);
-
-  box-shadow: 0 0 14px rgba(13, 143, 233, 0.2);
-
-  transition: width 0.35s ease;
-
-}
-
-.package-progress-bar::after {
-
-  content: '';
-
   position: absolute;
-
   inset: 0;
-
-  background: linear-gradient(
-
-    90deg,
-
-    transparent 0%,
-
-    rgba(255, 255, 255, 0.34) 50%,
-
-    transparent 100%
-
-  );
-
-  transform: translateX(-100%);
-
-  animation: progress-shine 2.6s ease-in-out infinite;
-
+  z-index: 1;
+  background: var(--ink);
 }
 
-.package-progress-panel.completed .package-progress-bar {
-
-  background: linear-gradient(90deg, #087f6f 0%, #0ab39c 100%);
-
-  box-shadow: 0 0 14px rgba(10, 179, 156, 0.2);
-
-}
-
-.package-progress-caption {
-
-  margin-top: 7px;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  gap: 12px;
-
-  color: #64748b;
-
-  font-size: 9.5px;
-
-  font-weight: 750;
-
-}
-
-.package-progress-caption span {
-
-  min-width: 0;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 5px;
-
-  white-space: nowrap;
-
-  overflow: hidden;
-
-  text-overflow: ellipsis;
-
-}
-
-.package-progress-caption span i {
-
-  color: #176f9d;
-
-  font-size: 12px;
-
-}
-
-.package-progress-panel.completed .package-progress-caption span i {
-
-  color: #087f6f;
-
-}
-
-.package-progress-caption strong {
-
-  flex-shrink: 0;
-
-  color: #334155;
-
-  font-size: 9.5px;
-
-  font-weight: 900;
-
-}
-
-.package-progress-value {
-
-  min-width: 70px;
-
-  padding-left: 16px;
-
-  border-left: 1px solid rgba(148, 163, 184, 0.26);
-
-  text-align: right;
-
-}
-
-.package-progress-value strong,
-
-.package-progress-value span {
-
-  display: block;
-
-}
-
-.package-progress-value strong {
-
-  color: #176f9d;
-
-  font-size: 24px;
-
-  line-height: 1;
-
-  font-weight: 950;
-
-  letter-spacing: -0.04em;
-
-}
-
-.package-progress-panel.completed .package-progress-value strong {
-
-  color: #087f6f;
-
-}
-
-.package-progress-value span {
-
-  margin-top: 4px;
-
-  color: #64748b;
-
-  font-size: 8.5px;
-
-  font-weight: 900;
-
-  text-transform: uppercase;
-
-  letter-spacing: 0.05em;
-
-}
-
-.live-progress-label {
-
-  color: #176f9d;
-
-}
-
-.package-progress-panel.completed .live-progress-label {
-
-  color: #087f6f;
-
-}
-
-@keyframes progress-shine {
-
-  0%, 55% {
-
-    transform: translateX(-100%);
-
-  }
-
-  100% {
-
-    transform: translateX(100%);
-
-  }
-
-}
-
-.viewer-accreditations {
-
-  margin-top: 14px;
-
-  padding: 12px;
-
-  border: 1px solid #e2e8f0;
-
-  border-radius: 14px;
-
-  background: #f8fafc;
-
-}
-
-.viewer-accreditations-title {
-
-  display: flex;
-
-  align-items: center;
-
-  gap: 6px;
-
-  color: #64748b;
-
-  font-size: 10.5px;
-
-  font-weight: 850;
-
-  text-transform: uppercase;
-
-}
-
-.viewer-accreditations-title i {
-
-  color: #687cfe;
-
-  font-size: 15px;
-
-}
-
-.viewer-accreditation-list {
-
-  display: flex;
-
-  flex-wrap: wrap;
-
-  gap: 7px;
-
-  margin-top: 9px;
-
-}
-
-.viewer-accreditation-list span {
-
-  display: inline-flex;
-
-  align-items: center;
-
-  padding: 6px 9px;
-
-  border-radius: 999px;
-
-  background: rgba(10, 179, 156, 0.12);
-
-  color: #0a8f7e;
-
-  font-size: 10.5px;
-
-  font-weight: 850;
-
-}
-
-@media (max-width: 991.98px) {
-
-  .package-shell {
-
-    grid-template-rows: 88px minmax(0, 1fr);
-
-  }
-
-  .package-progress-panel {
-
-    grid-template-columns: minmax(135px, auto) minmax(180px, 1fr) auto;
-
-    gap: 12px;
-
-    padding: 10px 12px;
-
-  }
-
-  .package-progress-value strong {
-
-    font-size: 21px;
-
-  }
-
-}
-
-@media (max-width: 767.98px) {
-
-  .package-shell {
-
-    grid-template-rows: 116px minmax(0, 1fr);
-
-  }
-
-  .package-header {
-
-    align-items: stretch;
-
-  }
-
-  .package-progress-panel {
-
-    grid-template-columns: minmax(0, 1fr) auto;
-
-    gap: 10px 12px;
-
-  }
-
-  .package-progress-meter {
-
-    grid-column: 1 / -1;
-
-    grid-row: 2;
-
-  }
-
-  .package-status {
-
-    align-self: flex-start;
-
-  }
-
-}
-
-@media (max-width: 575.98px) {
-
-  .package-shell {
-
-    grid-template-rows: 112px minmax(0, 1fr);
-
-  }
-
-  .package-header {
-
-    padding: 8px;
-
-    gap: 7px;
-
-  }
-
-  .package-progress-panel {
-
-    padding: 9px 10px;
-
-    border-radius: 13px;
-
-  }
-
-  .package-progress-label i {
-
-    width: 20px;
-
-    height: 20px;
-
-    min-width: 20px;
-
-    border-radius: 6px;
-
-    font-size: 12px;
-
-  }
-
-  .package-progress-copy span {
-
-    font-size: 8px;
-
-  }
-
-  .package-progress-copy strong {
-
-    padding-left: 26px;
-
-    font-size: 11px;
-
-  }
-
-  .package-progress-value {
-
-    min-width: 56px;
-
-    padding-left: 10px;
-
-  }
-
-  .package-progress-value strong {
-
-    font-size: 18px;
-
-  }
-
-  .package-progress-caption span {
-
-    max-width: 150px;
-
-  }
-
-  .package-status {
-
-    padding: 5px 7px;
-
-    font-size: 8.5px;
-
-  }
-
-}
-
-
-
-/* =========================================================
-
-*   MINIMAL VIEWER DESIGN
-
-*   Keep the SCORM runtime logic unchanged and give priority
-
-*   to the course package instead of decorative UI elements.
-
-*   ========================================================= */
-
-.scorm-viewer-page {
-
-  --viewer-border: #e3ebf3;
-
-  --viewer-blue: #0d8fe9;
-
-  --viewer-dark: #071126;
-
-  --viewer-success: #0a9f8c;
-
-  background: #f3f7fb;
-
-}
-
-.scorm-topbar {
-
-  padding: 9px 18px;
-
-  border-bottom-color: var(--viewer-border);
-
-  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.02);
-
-}
-
-.icon-btn.back,
-
-.sidebar-exam-btn,
-
-.exam-btn {
-
-  background: var(--viewer-dark);
-
-  box-shadow: none;
-
-}
-
-.exam-btn {
-
-  background: var(--viewer-dark);
-
-}
-
-.scorm-body {
-
-  padding: 12px;
-
-  gap: 12px;
-
-  grid-template-columns: 300px minmax(0, 1fr);
-
-}
-
-.course-sidebar,
-
-.package-shell {
-
-  border-color: var(--viewer-border);
-
-  border-radius: 18px;
-
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
-
-}
-
-.sidebar-cover {
-
-  height: 150px;
-
-}
-
-.sidebar-content {
-
-  padding: 16px;
-
-}
-
-.meta-row {
-
-  min-height: 36px;
-
-  border-color: #e8eef4;
-
-  background: #fbfdff;
-
-}
-
-.meta-row span i,
-
-.viewer-accreditations-title i {
-
-  color: var(--viewer-blue);
-
-}
-
-.viewer-accreditations {
-
-  padding: 11px;
-
-  border-color: var(--viewer-border);
-
-  background: #f8fbfe;
-
-}
-
-.completion-note {
-
-  padding: 10px;
-
-  border-radius: 11px;
-
-}
-
-.sidebar-exam-btn {
-
-  height: 42px;
-
-  border-radius: 11px;
-
-}
-
-.package-shell {
-
-  grid-template-rows: 68px minmax(0, 1fr);
-
-}
-
-.package-header {
-
-  min-height: 68px;
-
-  padding: 9px 14px;
-
-  border-bottom-color: var(--viewer-border);
-
-  background: #ffffff;
-
-}
-
-.package-progress-panel.compact {
-
-  width: 100%;
-
-  min-width: 0;
-
-  padding: 0;
-
+.package-shell:is(:fullscreen, .is-expanded) {
   display: grid;
-
-  grid-template-columns: minmax(145px, auto) minmax(220px, 1fr);
-
-  align-items: center;
-
-  gap: 16px;
-
+  grid-template-rows: auto minmax(0, 1fr);
   border: 0;
-
   border-radius: 0;
-
-  background: transparent;
-
-  box-shadow: none;
-
 }
 
-.compact-progress-heading {
-
-  min-width: 0;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  gap: 14px;
-
+.package-shell:is(:fullscreen, .is-expanded) .package-stage {
+  block-size: auto;
+  border-radius: 0;
 }
 
-.compact-progress-heading span {
-
-  display: inline-flex;
-
-  align-items: center;
-
-  gap: 7px;
-
-  color: #475569;
-
-  font-size: 11px;
-
-  font-weight: 850;
-
-  white-space: nowrap;
-
+.package-shell.is-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 5102;
 }
 
-.compact-progress-heading span i {
-
-  width: 27px;
-
-  height: 27px;
-
-  min-width: 27px;
-
-  border-radius: 8px;
-
-  color: var(--viewer-blue);
-
-  background: #eaf7ff;
-
-  display: inline-flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-  font-size: 14px;
-
-}
-
-.compact-progress-heading strong {
-
-  color: var(--viewer-dark);
-
-  font-size: 17px;
-
-  line-height: 1;
-
-  font-weight: 950;
-
-  white-space: nowrap;
-
-}
-
-.package-progress-panel.compact.completed .compact-progress-heading span i,
-
-.package-progress-panel.compact.completed .compact-progress-heading strong {
-
-  color: #087f6f;
-
-}
-
-.package-progress-panel.compact.completed .compact-progress-heading span i {
-
-  background: #e8f7f4;
-
-}
-
-.package-progress-track {
-
-  height: 8px;
-
-  border-radius: 999px;
-
-  background: #e7eef5;
-
-  box-shadow: none;
-
-}
-
-.package-progress-bar {
-
-  background: linear-gradient(90deg, #37cced 0%, var(--viewer-blue) 100%);
-
-  box-shadow: none;
-
-  transition: width 0.3s ease;
-
-}
-
-.package-progress-bar::after {
-
-  display: none;
-
-}
-
-.package-progress-panel.compact.completed .package-progress-bar {
-
-  background: linear-gradient(90deg, #0ab39c 0%, #087f6f 100%);
-
-  box-shadow: none;
-
-}
-
-.iframe-wrap {
-
+:global(body:has(.package-shell.is-expanded)) {
   overflow: hidden;
-
-  background: #ffffff;
-
 }
 
-.iframe-wrap iframe {
+.exam-status,
+.course-details {
+  padding: clamp(1rem, 1.6vw, 1.375rem);
+}
 
+.exam-status {
+  border-bottom: 1px solid var(--sand);
+}
+
+.course-sidebar h2 {
+  margin: 0 0 0.5rem;
+  color: var(--ink);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.course-sidebar p {
+  margin: 0 0 0.75rem;
+  color: var(--slate);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.course-sidebar .exam-attempts {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.exam-attempts strong {
+  margin-inline-start: 0.25rem;
+}
+
+.exam-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.875rem;
+  padding-inline: 0.875rem;
+  border: 0;
+  background: var(--signal-deep);
+  color: var(--chalk);
+  font-weight: 650;
+}
+
+.exam-button:is(:hover, :active) {
+  background: var(--ink);
+}
+
+.course-cover {
   display: block;
-
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  margin-block: 0.75rem;
+  border-radius: 0.5rem;
+  object-fit: cover;
 }
 
-@media (max-width: 1199.98px) {
-
-  .scorm-body {
-
-    grid-template-columns: 275px minmax(0, 1fr);
-
-  }
-
+.course-facts {
+  margin: 0;
 }
 
-@media (max-width: 991.98px) {
-
-  .scorm-body {
-
-    grid-template-columns: 1fr;
-
-  }
-
-  .package-shell {
-
-    grid-template-rows: 68px minmax(0, 1fr);
-
-  }
-
+.course-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.625rem;
+  padding-block: 0.625rem;
+  border-bottom: 1px solid var(--sand);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
-@media (max-width: 767.98px) {
-
-  .package-shell {
-
-    grid-template-rows: 76px minmax(0, 1fr);
-
-  }
-
-  .package-header {
-
-    min-height: 76px;
-
-    padding: 10px 12px;
-
-  }
-
-  .package-progress-panel.compact {
-
-    grid-template-columns: 1fr;
-
-    gap: 9px;
-
-  }
-
-  .compact-progress-heading {
-
-    justify-content: space-between;
-
-  }
-
+.course-facts > div:last-child {
+  border-bottom: 0;
 }
 
-@media (max-width: 575.98px) {
+.course-facts dt {
+  color: var(--slate);
+  font-weight: 500;
+}
 
-  .scorm-topbar {
+.course-facts dd {
+  margin: 0;
+  text-align: end;
+  font-weight: 650;
+}
 
-    padding: 7px 8px;
+.course-approvals {
+  margin-block-start: 0.75rem;
+}
 
+.course-approvals h3,
+.course-approvals ul {
+  margin: 0;
+  color: var(--slate);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.course-approvals ul {
+  margin-block-start: 0.25rem;
+  padding-inline-start: 1.25rem;
+}
+
+@media (min-width: 60rem) {
+  .scorm-grid {
+    grid-template-columns: minmax(0, 1fr) clamp(15rem, 21vw, 20rem);
   }
 
-  .package-header {
-
-    padding: 9px 10px;
-
+  .package-stage {
+    block-size: clamp(26rem, calc(100svh - 17.75rem), 64rem);
   }
+}
 
-  .compact-progress-heading span {
-
-    font-size: 10px;
-
-  }
-
-  .compact-progress-heading strong {
-
-    font-size: 15px;
-
+@media (max-width: 34rem) {
+  .package-progress {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.375rem 0.75rem;
   }
 
   .package-progress-track {
-
-    height: 7px;
-
+    grid-column: 1 / -1;
   }
-
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .package-progress-track > div {
+    transition: none;
+  }
+
+  .package-loader .spinner-border {
+    animation: none;
+  }
+}
 </style>
