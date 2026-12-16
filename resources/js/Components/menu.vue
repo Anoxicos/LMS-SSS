@@ -230,6 +230,13 @@ onBeforeUnmount(() => {
           </Link>
         </li>      
 
+        <li class="nav-item" v-if="hasRole('Super-admin') || hasRole('Admin')">
+            <Link class="nav-link menu-link" href="/kpis" data-key="kpis">
+            <i class="ri-line-chart-line"></i>
+            <span>{{ $t('dash-kpi-menu') }}</span>
+            </Link>
+        </li>
+
         <li class="nav-item"  v-if="hasRole('Super-admin')">
             <Link class="nav-link menu-link" :href="route('roles.index')" data-key="roles">
             <i class="ri-shield-user-line"></i>

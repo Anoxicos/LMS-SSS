@@ -6,6 +6,7 @@ use App\Http\Controllers\CompanyController;
 use App\Http\Controllers\CompanyEnrollmentExportController;
 use App\Http\Controllers\CompanyRequestController;
 use App\Http\Controllers\CourseController;
+use App\Http\Controllers\KpiController;
 use App\Http\Controllers\LearnerController;
 use App\Http\Controllers\LearnerSpaceController;
 use App\Http\Controllers\RoleController;
@@ -110,6 +111,11 @@ use Illuminate\Support\Facades\Http;
             });
 
            
+        });
+
+        Route::prefix('kpis')->name('kpis.')->controller(KpiController::class)->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::get('/export', 'export')->name('export');
         });
 
         Route::prefix('learners')->name('learners.')->group(function () {

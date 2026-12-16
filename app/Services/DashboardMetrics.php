@@ -12,6 +12,7 @@ use App\Models\IndividualRequest;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Database\Query\Expression;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -39,12 +40,16 @@ class DashboardMetrics
         'expired' => "status = 'expired'",
     ];
 
-    private const EXAM_COUNTS = [
+    public const EXAM_COUNTS = [
         'total' => '1 = 1',
         'passed' => "(passed = 1 OR status = 'passed')",
         'failed' => "status = 'failed'",
         'in_progress' => "status = 'in_progress'",
     ];
+
+    /** SCORM completions never store expired_at, so derive it as LearnerSpaceController does. */
+    public const VALIDITY_END = "COALESCE(enrollments.expired_at, CASE WHEN enrollments.duree_validite_formation > 0 THEN
+        TIMESTAMP(DATE_ADD(DATE(enrollments.completed_at), INTERVAL enrollments.duree_validite_formation MONTH), '23:59:59') END)";
 
     public static function link(User $viewer, ?string $permission, string $route, mixed $parameters = []): ?string
     {
@@ -185,22 +190,17 @@ class DashboardMetrics
     private function deadlines(User $viewer, int $limit, ?int $companyId = null): array
     {
         $now = now();
-        $due = $this->deadlineCandidates($now, $companyId)
-            ->map(function (Enrollment $enrollment) use ($now) {
-                $cutoff = $this->trainingCutoff($enrollment, $now);
-                if (!$cutoff) {
-                    return null;
-                }
-                // The cutoff is midnight after the last day with access, in the request timezone.
-                $dueDate = $cutoff->copy()->subDay()->toDateString();
-                $today = $now->copy()->setTimezone($cutoff->getTimezone())->toDateString();
-
-                return [
-                    'enrollment' => $enrollment,
-                    'due_date' => $dueDate,
-                    'days_left' => $this->daysBetween($today, $dueDate),
-                ];
-            })
+        // One spare day covers request timezones that are ahead of the application timezone.
+        $latestEnd = $now->copy()->addDays(self::DUE_WITHIN_DAYS + 1)->toDateString();
+        // Any enrollment due within the horizon has at least one approved window ending by then,
+        // so this is a superset of the result. deadline() settles extensions and timezones.
+        $due = $this->deadlineQuery($companyId)
+            ->whereNot(fn ($query) => $this->whereCompleted($query))
+            ->where(fn ($query) => $this->whereWindow($query, fn ($window) => $window->where('company_requests.end_date', '<=', $latestEnd)))
+            ->get()->toBase()
+            ->map(fn (Enrollment $enrollment) => ($deadline = $this->deadline($enrollment, $now))
+                ? ['enrollment' => $enrollment] + $deadline
+                : null)
             ->filter(fn ($item) => $item && $item['days_left'] <= self::DUE_WITHIN_DAYS)
             ->sortBy([
                 fn ($a, $b) => $a['days_left'] <=> $b['days_left'],
@@ -239,16 +239,9 @@ class DashboardMetrics
         ];
     }
 
-    /**
-     * Any enrollment due within the horizon has at least one approved window ending by then,
-     * so this is a superset of the result. trainingCutoff() settles extensions and timezones.
-     */
-    private function deadlineCandidates(Carbon $now, ?int $companyId): Collection
+    /** Training whose deadline counts, completed or not: approved, not closed or withdrawn, learner not removed. */
+    public function deadlineQuery(?int $companyId): Builder
     {
-        // One spare day covers request timezones that are ahead of the application timezone.
-        $latestEnd = $now->copy()->addDays(self::DUE_WITHIN_DAYS + 1)->toDateString();
-        $endsInTime = fn ($query) => $query->where('company_requests.status', 'approved')
-            ->where('company_requests.end_date', '<=', $latestEnd);
         $window = fn ($query) => $query->select([
             'company_requests.id', 'company_requests.company_id', 'company_requests.status', 'company_requests.start_date',
             'company_requests.end_date', 'company_requests.timezone', 'company_requests.validated_at',
@@ -267,17 +260,36 @@ class DashboardMetrics
             ])
             ->whereNull('closed_at')
             ->where('is_approved', true)
-            ->whereNot(fn ($query) => $this->whereCompleted($query))
             ->when($companyId, fn ($query) => $this->whereBelongsToCompany($query, $companyId))
             ->whereHas('user')
             ->whereNotExists(fn ($query) => $query->from('courses')
                 ->whereRaw('courses.id IN (enrollments.course_id, enrollments.delivery_course_id)')
-                ->whereNotNull('courses.withdrawn_at'))
-            ->where(fn ($query) => $query
-                ->whereHas('trainingRequests', fn ($grant) => $endsInTime($grant)->where('company_request_user.status', 'approved'))
-                ->orWhere(fn ($legacy) => $legacy->whereDoesntHave('trainingRequests')->whereHas('companyRequest', $endsInTime)))
-            ->get()
-            ->toBase();
+                ->whereNotNull('courses.withdrawn_at'));
+    }
+
+    /** Has an approved training window matching the condition on company_requests. */
+    public function whereWindow(Builder $query, \Closure $condition): void
+    {
+        $approved = fn ($window) => $condition($window->where('company_requests.status', 'approved'));
+
+        $query->whereHas('trainingRequests', fn ($grant) => $approved($grant)->where('company_request_user.status', 'approved'))
+            ->orWhere(fn ($legacy) => $legacy->whereDoesntHave('trainingRequests')->whereHas('companyRequest', $approved));
+    }
+
+    /** The last day with access, after every extension. The cutoff is the midnight that follows it. */
+    public function deadline(Enrollment $enrollment, Carbon $now): ?array
+    {
+        $cutoff = $this->trainingCutoff($enrollment, $now);
+        if (!$cutoff) {
+            return null;
+        }
+        $dueDate = $cutoff->copy()->subDay()->toDateString();
+
+        return [
+            'cutoff' => $cutoff,
+            'due_date' => $dueDate,
+            'days_left' => $this->daysBetween($now->copy()->setTimezone($cutoff->getTimezone())->toDateString(), $dueDate),
+        ];
     }
 
     private function trainingCutoff(Enrollment $enrollment, Carbon $now): ?Carbon
@@ -296,26 +308,12 @@ class DashboardMetrics
 
     private function renewals(User $viewer, int $companyId): array
     {
-        // SCORM completions never store expired_at, so derive it as LearnerSpaceController does.
-        $expiry = "COALESCE(enrollments.expired_at, CASE WHEN enrollments.duree_validite_formation > 0 THEN
-            TIMESTAMP(DATE_ADD(DATE(enrollments.completed_at), INTERVAL enrollments.duree_validite_formation MONTH), '23:59:59') END)";
-
-        $query = Enrollment::query()
-            ->tap(fn ($query) => $this->whereBelongsToCompany($query, $companyId))
-            ->where(fn ($query) => $this->whereCompleted($query))
-            ->whereRaw("$expiry <= ?", [now()->addDays(self::RENEWAL_WITHIN_DAYS)->endOfDay()])
-            ->whereNotExists(fn ($newer) => $newer->from('enrollments as newer')
-                ->whereColumn('newer.user_id', 'enrollments.user_id')
-                ->whereColumn('newer.course_id', 'enrollments.course_id')
-                ->whereColumn('newer.id', '>', 'enrollments.id')
-                ->where(fn ($state) => $state->where('newer.status', 'completed')
-                    ->orWhere(fn ($active) => $active->whereNull('newer.closed_at')->where('newer.is_approved', true))));
-
+        $query = $this->renewalQuery($companyId);
         $count = (clone $query)->count();
         $today = now()->toDateString();
 
         return [
-            'renewals' => $query->select('enrollments.*')->selectRaw("$expiry as expires_at")
+            'renewals' => $query->select('enrollments.*')->selectRaw(self::VALIDITY_END . ' as expires_at')
                 ->withCasts(['expires_at' => 'datetime'])
                 ->with(['user:id,first_name,middle_name,last_name,profile_photo_path', 'course:id,title'])
                 ->orderBy('expires_at')->orderBy('enrollments.id')->limit(5)->get()
@@ -331,8 +329,23 @@ class DashboardMetrics
         ];
     }
 
+    /** Completed training that expired or expires soon and was not taken again. */
+    public function renewalQuery(?int $companyId): Builder
+    {
+        return Enrollment::query()
+            ->when($companyId, fn ($query) => $this->whereBelongsToCompany($query, $companyId))
+            ->where(fn ($query) => $this->whereCompleted($query))
+            ->whereRaw(self::VALIDITY_END . ' <= ?', [now()->addDays(self::RENEWAL_WITHIN_DAYS)->endOfDay()])
+            ->whereNotExists(fn ($newer) => $newer->from('enrollments as newer')
+                ->whereColumn('newer.user_id', 'enrollments.user_id')
+                ->whereColumn('newer.course_id', 'enrollments.course_id')
+                ->whereColumn('newer.id', '>', 'enrollments.id')
+                ->where(fn ($state) => $state->where('newer.status', 'completed')
+                    ->orWhere(fn ($active) => $active->whereNull('newer.closed_at')->where('newer.is_approved', true))));
+    }
+
     /** Revisiting slides after a passed exam resets the status, so a passed exam counts on its own. */
-    private function whereCompleted(Builder $query): void
+    public function whereCompleted(Builder $query): void
     {
         $query->where('enrollments.status', 'completed')
             ->orWhereNotNull('enrollments.completed_at')
@@ -343,14 +356,25 @@ class DashboardMetrics
      * Only current learners of the company, through its own enrollments or ones it was granted.
      * A learner who moved to another company disappears from the previous company's lists.
      */
-    private function whereBelongsToCompany(Builder $query, int $companyId): void
+    public function whereBelongsToCompany(Builder $query, int $companyId): void
     {
         $query->whereHas('user', fn ($user) => $user->where('company_id', $companyId))
-            ->where(fn ($owner) => $owner->where('enrollments.company_id', $companyId)
-                ->orWhereHas('trainingRequests', fn ($grant) => $grant
-                    ->where('company_requests.company_id', $companyId)
-                    ->where('company_requests.status', 'approved')
-                    ->where('company_request_user.status', 'approved')));
+            ->where(fn ($owner) => $this->whereTrainedBy($owner, $companyId));
+    }
+
+    /** The company is an id, or a column of the surrounding query. Null means any company. */
+    public function whereTrainedBy(Builder $query, int|Expression|null $company): void
+    {
+        $query->when(
+            $company === null,
+            fn ($owned) => $owned->whereNotNull('enrollments.company_id'),
+            fn ($owned) => $owned->where('enrollments.company_id', $company)
+        )->orWhereExists(fn ($grant) => $grant->from('company_request_user')
+            ->join('company_requests', 'company_requests.id', '=', 'company_request_user.company_request_id')
+            ->whereColumn('company_request_user.enrollment_id', 'enrollments.id')
+            ->when($company !== null, fn ($owned) => $owned->where('company_requests.company_id', $company))
+            ->where('company_requests.status', 'approved')
+            ->where('company_request_user.status', 'approved'));
     }
 
     private function pendingRequests(User $viewer): Collection
@@ -506,7 +530,7 @@ class DashboardMetrics
     }
 
     /** The model has no SoftDeletes trait although the table has deleted_at. */
-    private function requests(): Builder
+    public function requests(): Builder
     {
         return CompanyRequest::query()->whereNull('company_requests.deleted_at');
     }
