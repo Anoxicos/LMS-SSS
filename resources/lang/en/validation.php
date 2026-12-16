@@ -8,7 +8,7 @@ return [
         'country' => 'country',
         'date_of_birth' => 'date of birth',
         'place_of_birth' => 'place of birth',
-        'passport_number' => 'passport number',
-        'passport_file' => 'passport document',
+        'passport_number' => 'passport number or CIN',
+        'passport_file' => 'identity document',
     ],
 ];

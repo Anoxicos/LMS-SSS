@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Company;
 use App\Models\User;
+use App\Services\UserSpreadsheet;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -20,6 +21,7 @@ class UserController extends Controller
     {
         $authUser = auth()->user();
         $this->authorizeUserManagement($authUser);
+        abort_unless($authUser->hasAnyPermission('read user', 'import user'), 403);
 
         if ($authUser->hasRole('Super-admin')) {
             $users = User::with(['company', 'roles'])
@@ -44,6 +46,7 @@ class UserController extends Controller
         } else {
             $users = User::with(['company', 'roles'])
                 ->where('company_id', $authUser->company_id)
+                ->whereNotNull('company_id')
                 ->where('id', '!=', $authUser->id)
                 ->whereDoesntHave('roles', function ($query) {
                     $query->whereRaw('LOWER(name) IN (?, ?, ?)', [
@@ -73,7 +76,41 @@ class UserController extends Controller
             'companies' => $companies,
             'roles' => $roles,
             'authUser' => $this->formatAuthUser($authUser),
+            'importedUserCount' => session('importedUserCount'),
         ]);
+    }
+
+    public function importTemplate(Request $request, UserSpreadsheet $spreadsheet)
+    {
+        $this->authorizeUserImport($request->user());
+
+        return $spreadsheet->template('users-template.csv', ['first_name', 'last_name', 'email']);
+    }
+
+    public function import(Request $request, UserSpreadsheet $spreadsheet)
+    {
+        $authUser = $request->user();
+        $this->authorizeUserImport($authUser);
+
+        $rules = $this->validationRules($authUser);
+        $options = $request->validate([
+            'file' => ['required', 'file', 'max:2048'],
+            'company_id' => $rules['company_id'],
+            'role' => $rules['role'],
+        ]);
+
+        $count = $spreadsheet->import(
+            $options['file'],
+            [
+                'first_name' => $rules['first_name'],
+                'last_name' => $rules['last_name'],
+                'email' => ['bail', 'required', 'email', 'max:255', Rule::unique('users')],
+            ],
+            $this->resolveCompanyId($authUser, $options),
+            $options['role']
+        );
+
+        return back()->with('importedUserCount', $count);
     }
 
     public function store(Request $request)
@@ -341,6 +378,13 @@ class UserController extends Controller
         );
     }
 
+    private function authorizeUserImport(User $authUser): void
+    {
+        $this->authorizeUserManagement($authUser);
+        abort_unless($authUser->hasAnyPermission('create user', 'import user'), 403);
+        abort_unless($authUser->hasRole('Super-admin') || Company::whereKey($authUser->company_id)->exists(), 403);
+    }
+
     private function authorizeUserAccess(User $authUser, User $user): void
     {
         abort_if((int) $authUser->id === (int) $user->id, 403);
@@ -354,7 +398,7 @@ class UserController extends Controller
 
         if ($authUser->hasRole('Admin')) {
             abort_if(
-                (int) $user->company_id !== (int) $authUser->company_id,
+                !$authUser->company_id || (int) $user->company_id !== (int) $authUser->company_id,
                 403
             );
 

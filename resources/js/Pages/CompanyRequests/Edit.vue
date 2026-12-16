@@ -103,8 +103,6 @@ const form = useForm({
   end_date: props.companyRequest.end_date || '',
   duree_validite_formation:
     props.companyRequest.duree_validite_formation ?? null,
-  certificate_visible_to_learner:
-    props.companyRequest.certificate_visible_to_learner !== false,
   learners: normalizeIds([
     ...initialLearnerIds,
     ...lockedInitialLearnerIds,
@@ -604,8 +602,6 @@ const validateLockedLearnersBeforeSubmit = () => {
     form.end_date = props.companyRequest.end_date || ''
     form.duree_validite_formation =
       props.companyRequest.duree_validite_formation ?? null
-    form.certificate_visible_to_learner =
-      props.companyRequest.certificate_visible_to_learner !== false
     form.learners = [...initialLearnerIds]
 
     return true
@@ -1225,57 +1221,6 @@ watch(
                     </div>
                   </div>
 
-                  <div
-                    class="certificate-visibility-box"
-                    :class="{
-                      enabled: form.certificate_visible_to_learner,
-                      locked: !canChangeDetails,
-                    }"
-                  >
-                    <div class="certificate-visibility-icon">
-                      <i
-                        :class="
-                          !canChangeDetails
-                            ? 'ri-lock-line'
-                            : form.certificate_visible_to_learner
-                              ? 'ri-eye-line'
-                              : 'ri-eye-off-line'
-                        "
-                      ></i>
-                    </div>
-
-                    <div class="certificate-visibility-content">
-                      <span>{{ $t('t-certificate-distribution') }}</span>
-                      <strong>
-                        {{
-                          form.certificate_visible_to_learner
-                            ? 'Visible to learners'
-                            : 'Hidden from learners'
-                        }}
-                      </strong>
-                      <small>
-                        {{ $t('ui-certificates-are-still-generated-when-hidden-but-learn') }}
-                      </small>
-                    </div>
-
-                    <div class="form-check form-switch certificate-switch">
-                      <input
-                        id="certificate_visible_to_learner"
-                        v-model="form.certificate_visible_to_learner"
-                        class="form-check-input"
-                        type="checkbox"
-                        role="switch"
-                        :disabled="!canChangeDetails"
-                      />
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="form.errors.certificate_visible_to_learner"
-                    class="invalid-feedback d-block mt-2"
-                  >
-                    {{ form.errors.certificate_visible_to_learner }}
-                  </div>
                 </div>
               </BCol>
 
@@ -1547,30 +1492,6 @@ watch(
                         form.duree_validite_formation
                           ? `${form.duree_validite_formation} ${t(Number(form.duree_validite_formation) > 1 ? 't-month-plural' : 't-month-singular')}`
                           : t('t-no-expiration')
-                      }}
-                    </strong>
-                  </div>
-
-                  <div class="summary-block">
-                    <span>{{ $t('t-certificate-distribution-title') }}</span>
-                    <strong
-                      :class="
-                        form.certificate_visible_to_learner
-                          ? 'text-success'
-                          : 'text-warning'
-                      "
-                    >
-                      <i
-                        :class="
-                          form.certificate_visible_to_learner
-                            ? 'ri-eye-line me-1'
-                            : 'ri-eye-off-line me-1'
-                        "
-                      ></i>
-                      {{
-                        form.certificate_visible_to_learner
-                          ? 'Visible to learners'
-                          : 'Hidden from learners'
                       }}
                     </strong>
                   </div>

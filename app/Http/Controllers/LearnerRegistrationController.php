@@ -109,7 +109,7 @@ class LearnerRegistrationController extends Controller
                 ],
 
                 'passport_file' => [
-                    'required',
+                    'nullable',
                     'file',
                     'mimes:pdf,jpg,jpeg,png,webp',
                     'max:5120',
@@ -127,14 +127,11 @@ class LearnerRegistrationController extends Controller
                 ],
             ],
             [
-                'passport_file.required' =>
-                    'The passport document is required.',
-
                 'passport_file.mimes' =>
-                    'The passport document must be a PDF, JPG, JPEG, PNG or WEBP file.',
+                    'The identity document must be a PDF, JPG, JPEG, PNG or WEBP file.',
 
                 'passport_file.max' =>
-                    'The passport document must not exceed 5 MB.',
+                    'The identity document must not exceed 5 MB.',
 
                 'terms.accepted' =>
                     'You must accept the terms before creating your account.',
@@ -152,7 +149,7 @@ class LearnerRegistrationController extends Controller
 
             $passportPath = $request
                 ->file('passport_file')
-                ->store(
+                ?->store(
                     'learner-passports',
                     'local'
                 );

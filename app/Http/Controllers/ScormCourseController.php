@@ -2,6 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CourseVersion;
+use App\Services\PlanQuestions;
+
 use App\Models\Category;
 use App\Models\Course;
 use App\Models\Plan;
@@ -61,6 +64,8 @@ class ScormCourseController extends Controller
                 'price' => $course->price,
                 'currency' => $course->currency,
                 'is_published' => (bool) $course->is_published,
+            'assessment_type' => $course->assessment_type,
+            'withdrawn_at' => $course->withdrawn_at,
                 'scorm_zip_path' => $course->scorm_zip_path,
                 'scorm_extract_path' => $course->scorm_extract_path,
                 'scorm_entry_file' => $course->scorm_entry_file,
@@ -132,6 +137,7 @@ class ScormCourseController extends Controller
                 'price' => $validated['price'] ?? 0,
                 'currency' => $validated['currency'] ?? 'MAD',
                 'is_published' => $request->boolean('is_published'),
+                'assessment_type' => $validated['assessment_type'] ?? 'final_exam',
                 'support_voice_over' => false,
                 'voice_over_auto_play' => false,
                 'voice_over_provider' => 'voicerss',
@@ -194,6 +200,7 @@ class ScormCourseController extends Controller
 
         return inertia('Courses/Scorm/Edit', [
             'step' => $step,
+            'bankQuestions' => fn () => PlanQuestions::options($course),
 
             'categories' => Category::where('is_active', true)
                 ->select('id', 'name')
@@ -224,6 +231,7 @@ class ScormCourseController extends Controller
         try {
             DB::beginTransaction();
 
+            $course = Course::query()->lockForUpdate()->findOrFail($course->id);
             $imagePath = $course->image;
 
             if ($request->boolean('remove_image') && $course->image) {
@@ -288,7 +296,8 @@ class ScormCourseController extends Controller
                 'language' => $validated['language'] ?? 'English',
                 'price' => $validated['price'] ?? 0,
                 'currency' => $validated['currency'] ?? 'MAD',
-                'is_published' => $request->boolean('is_published'),
+                'is_published' => !$course->withdrawn_at && $request->boolean('is_published'),
+                'assessment_type' => $validated['assessment_type'] ?? $course->assessment_type,
                 'support_voice_over' => false,
                 'voice_over_auto_play' => false,
                 'voice_over_provider' => 'voicerss',
@@ -327,10 +336,10 @@ class ScormCourseController extends Controller
         }
 
         try {
-            if ($oldImagePath && $oldImagePath !== $imagePath) {
+            if ($oldImagePath && $oldImagePath !== $imagePath && !CourseVersion::usesCourseAsset('image', $oldImagePath)) {
                 Storage::disk('public')->delete($oldImagePath);
             }
-            if ($oldSyllabusPath && $oldSyllabusPath !== $syllabusPath) {
+            if ($oldSyllabusPath && $oldSyllabusPath !== $syllabusPath && !CourseVersion::usesCourseAsset('syllabus', $oldSyllabusPath)) {
                 Storage::disk('public')->delete($oldSyllabusPath);
             }
             $this->deleteScormFiles([
@@ -377,34 +386,19 @@ class ScormCourseController extends Controller
     public function storePlanDetail(Request $request, string $hashid)
     {
         $course = $this->findScormCourse($hashid);
-        $plan = $this->getOrCreatePlan($course);
 
         $validated = $request->validate([
             'parent_id' => ['nullable', 'integer'],
             'name' => ['required', 'string', 'max:255'],
             'own_questions' => ['nullable', 'integer', 'min:0'],
+            'question_ids' => ['sometimes', 'array'],
+            'question_ids.*' => ['required', 'integer', 'distinct'],
         ]);
 
-        $parentId = null;
-
-        if (!empty($validated['parent_id'])) {
-            $parent = PlanDetail::query()
-                ->whereKey($validated['parent_id'])
-                ->where('plan_id', $plan->id)
-                ->firstOrFail();
-
-            $parentId = $parent->id;
-        }
-
-        PlanDetail::create([
-            'plan_id' => $plan->id,
-            'name' => $validated['name'],
-            'parent_id' => $parentId,
-            'own_questions' => $validated['own_questions'] ?? 0,
-            'total_questions' => $validated['own_questions'] ?? 0,
-        ]);
-
-        $this->updatePlanTotals($plan);
+        DB::transaction(function () use ($course, $validated) {
+            Course::query()->lockForUpdate()->findOrFail($course->id);
+            PlanQuestions::saveSection($course, $this->getOrCreatePlan($course), $validated);
+        });
 
         return redirect()
             ->route('courses.scorm.edit', [
@@ -424,14 +418,11 @@ class ScormCourseController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'own_questions' => ['nullable', 'integer', 'min:0'],
+            'question_ids' => ['sometimes', 'array'],
+            'question_ids.*' => ['required', 'integer', 'distinct'],
         ]);
 
-        $detail->update([
-            'name' => $validated['name'],
-            'own_questions' => $validated['own_questions'] ?? 0,
-        ]);
-
-        $this->updatePlanTotals($plan);
+        PlanQuestions::saveSection($course, $plan, $validated, $detail->id);
 
         return redirect()
             ->route('courses.scorm.edit', [
@@ -448,10 +439,7 @@ class ScormCourseController extends Controller
 
         abort_if(!$plan || (int) $detail->plan_id !== (int) $plan->id, 404);
 
-        DB::transaction(function () use ($detail, $plan) {
-            $this->deletePlanDetailTree($detail);
-            $this->updatePlanTotals($plan);
-        });
+        PlanQuestions::deleteSection($plan, $detail->id);
 
         return redirect()
             ->route('courses.scorm.edit', [
@@ -477,6 +465,9 @@ class ScormCourseController extends Controller
     public function destroy(string $hashid)
     {
         $course = $this->findScormCourse($hashid);
+        if ($course->enrollments()->exists()) {
+            return back()->withErrors(['error' => __('Unpublish or withdraw courses with enrollment history.')]);
+        }
 
         $imagePath = $course->image;
         $syllabusPath = $course->syllabus;
@@ -498,10 +489,12 @@ class ScormCourseController extends Controller
             }
 
             if ($scormZipPath) {
+                Storage::disk('local')->delete($scormZipPath);
                 Storage::disk('public')->delete($scormZipPath);
             }
 
             if ($scormExtractPath) {
+                Storage::disk('local')->deleteDirectory($scormExtractPath);
                 Storage::disk('public')->deleteDirectory($scormExtractPath);
             }
 
@@ -548,6 +541,7 @@ class ScormCourseController extends Controller
             'price' => ['nullable', 'numeric', 'min:0'],
             'currency' => ['nullable', 'string', 'max:20'],
             'is_published' => ['required', 'boolean'],
+            'assessment_type' => ['sometimes', 'in:final_exam,scorm,none'],
             'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'remove_image' => ['nullable', 'boolean'],
             'scorm_file' => [
@@ -609,6 +603,8 @@ class ScormCourseController extends Controller
             'price' => $course->price,
             'currency' => $course->currency,
             'is_published' => (bool) $course->is_published,
+            'assessment_type' => $course->assessment_type,
+            'withdrawn_at' => $course->withdrawn_at,
             'scorm_zip_path' => $course->scorm_zip_path,
             'scorm_extract_path' => $course->scorm_extract_path,
             'scorm_entry_file' => $course->scorm_entry_file,
@@ -635,6 +631,7 @@ class ScormCourseController extends Controller
                 'id' => $detail->id,
                 'name' => $detail->name,
                 'own_questions' => (int) ($detail->own_questions ?? 0),
+                'uses_assigned_questions' => (bool) $detail->uses_assigned_questions,
                 'total_questions' => (int) ($detail->total_questions ?? 0),
                 'parent_id' => $detail->parent_id,
                 'children' => $this->buildPlanDetailsTree($details, $detail->id),
@@ -663,43 +660,10 @@ class ScormCourseController extends Controller
         ]);
     }
 
-    private function updatePlanTotals(Plan $plan): void
-    {
-        $details = $plan->details()->get();
-
-        $calculate = function ($parentId = null) use (&$calculate, $details): int {
-            $sum = 0;
-
-            foreach ($details->where('parent_id', $parentId) as $item) {
-                $childrenTotal = $calculate($item->id);
-                $total = (int) $item->own_questions + $childrenTotal;
-
-                $item->update([
-                    'total_questions' => $total,
-                ]);
-
-                $sum += $total;
-            }
-
-            return $sum;
-        };
-
-        $calculate(null);
-    }
-
-    private function deletePlanDetailTree(PlanDetail $detail): void
-    {
-        foreach ($detail->children()->get() as $child) {
-            $this->deletePlanDetailTree($child);
-        }
-
-        $detail->delete();
-    }
-
     private function handleCourseScormUpload($uploadedFile): array
     {
-        $disk = Storage::disk('public');
-        $zipPath = $uploadedFile->store('courses/scorm/zips', 'public');
+        $disk = Storage::disk('local');
+        $zipPath = $uploadedFile->store('courses/scorm/zips', 'local');
         if ($zipPath === false) {
             throw new \RuntimeException('Unable to store the SCORM ZIP file.');
         }
@@ -762,13 +726,11 @@ class ScormCourseController extends Controller
                 break;
             }
         }
-
         $resources = $manifest->xpath('./*[local-name()="resources"]/*[local-name()="resource"]');
         $resourcesByIdentifier = [];
         foreach ($resources as $resource) {
             $resourcesByIdentifier[(string) $resource['identifier']] = $resource;
         }
-
         $launchResources = [];
         foreach ($organization?->xpath('.//*[local-name()="item"][@identifierref]') ?? [] as $item) {
             $resource = $resourcesByIdentifier[(string) $item['identifierref']] ?? null;
@@ -776,7 +738,6 @@ class ScormCourseController extends Controller
                 $launchResources[] = $resource;
             }
         }
-
         foreach ($launchResources ?: $resources as $resource) {
             $href = ltrim(str_replace('\\', '/', (string) $resource['href']), '/');
             $path = rawurldecode(substr($href, 0, strcspn($href, '?#')));
@@ -803,8 +764,6 @@ class ScormCourseController extends Controller
 
         throw ValidationException::withMessages(['scorm_file' => __('The launch file declared in the SCORM manifest is missing or invalid.')]);
     }
-
-
     private function assertSafeZipEntries(ZipArchive $zip): void
     {
         for ($index = 0; $index < $zip->numFiles; $index++) {
@@ -827,11 +786,13 @@ class ScormCourseController extends Controller
             return;
         }
 
-        if (!empty($scormData['scorm_zip_path'])) {
+        if (!empty($scormData['scorm_zip_path']) && !CourseVersion::usesCourseAsset('scorm_zip_path', $scormData['scorm_zip_path'])) {
+            Storage::disk('local')->delete($scormData['scorm_zip_path']);
             Storage::disk('public')->delete($scormData['scorm_zip_path']);
         }
 
-        if (!empty($scormData['scorm_extract_path'])) {
+        if (!empty($scormData['scorm_extract_path']) && !CourseVersion::usesCourseAsset('scorm_extract_path', $scormData['scorm_extract_path'])) {
+            Storage::disk('local')->deleteDirectory($scormData['scorm_extract_path']);
             Storage::disk('public')->deleteDirectory($scormData['scorm_extract_path']);
         }
     }

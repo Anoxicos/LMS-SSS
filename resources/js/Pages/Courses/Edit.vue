@@ -35,6 +35,10 @@ const props = defineProps({
     type: Number,
     default: 1,
   },
+  bankQuestions: {
+    type: Array,
+    default: () => [],
+  },
 })
 
 const toBoolean = (value) => {
@@ -414,8 +418,8 @@ const saveCurrentStep = (goNext = false) => {
           <CoursePlan
             v-if="currentStep === 4"
             :form="form"
+            :bank-questions="bankQuestions"
             :course-id="course.id"
-            :course-hashid="course.hashid"
           />
 
           <CourseReview

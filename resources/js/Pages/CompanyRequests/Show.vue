@@ -236,6 +236,10 @@ const getCertificateVisibilityLabel = () => {
 }
 
 const approveRequest = () => {
+  if (props.companyRequest.window_ended) {
+    changeDeadline(true)
+    return
+  }
 
   Swal.fire({
 
@@ -260,6 +264,7 @@ const approveRequest = () => {
       router.post(route('company-requests.approve', props.companyRequest.hashid), {}, {
 
         preserveScroll: true,
+        onError: showTrainingError,
 
         onSuccess: () => {
 
@@ -286,6 +291,69 @@ const approveRequest = () => {
   })
 
 }
+
+const showTrainingError = errors => Swal.fire({
+  icon: 'error',
+  title: 'Could not update training',
+  text: Object.values(errors).flat().join(' '),
+})
+
+const postTrainingAction = (action, data, params = {}) => router.post(
+  route(`company-requests.${action}`, { hashid: props.companyRequest.hashid, ...params }),
+  data,
+  { preserveScroll: true, onError: showTrainingError },
+)
+
+const changeDeadline = async (approving = false) => {
+  const result = await Swal.fire({
+    title: approving ? 'Approve with a new deadline' : 'Extend training deadline',
+    text: `Training dates use ${props.companyRequest.timezone}.`,
+    input: 'date',
+    inputLabel: 'New end date',
+    inputValidator: value => !value || value <= props.companyRequest.end_date
+      ? 'Choose a date after the current deadline.' : undefined,
+    confirmButtonText: 'Continue',
+    showCancelButton: true,
+  })
+  if (result.isConfirmed) {
+    await recordReason(approving ? 'Approve request' : 'Extend deadline', approving ? 'approve' : 'extend', {}, {
+      end_date: result.value,
+    })
+  }
+}
+
+const recordReason = async (title, action, params = {}, data = {}) => {
+  const result = await Swal.fire({
+    title,
+    input: 'textarea',
+    inputLabel: 'Reason',
+    inputAttributes: { maxlength: 2000 },
+    inputValidator: value => !value.trim() ? 'Enter a reason.' : undefined,
+    confirmButtonText: title,
+    showCancelButton: true,
+  })
+  if (result.isConfirmed) postTrainingAction(action, { ...data, reason: result.value.trim() }, params)
+}
+
+const approveReplacement = async () => {
+  const result = await Swal.fire({
+    title: 'Approve a replacement',
+    input: 'select',
+    inputLabel: 'Learner',
+    inputOptions: Object.fromEntries(props.companyRequest.replacement_learners.map(learner => [learner.id, learner.name])),
+    inputPlaceholder: 'Select a learner',
+    inputValidator: value => !value ? 'Select a learner.' : undefined,
+    confirmButtonText: 'Approve replacement',
+    showCancelButton: true,
+  })
+  if (result.isConfirmed) postTrainingAction('replacements.approve', { learner_id: result.value })
+}
+
+const trainingActionLabel = event => ({
+  deadline_extended: 'Deadline extended',
+  learner_removed: 'Learner removed',
+  replacement_approved: 'Replacement approved',
+})[event.action] || event.action
 
 const rejectRequest = () => {
 
@@ -837,7 +905,32 @@ const rejectRequest = () => {
 
               <div
 
-                v-if="companyRequest.learners?.length"
+                v-if="canApprove && companyRequest.status === 'approved'"
+                class="d-flex flex-wrap gap-2 mb-3"
+              >
+                <button type="button" class="btn btn-outline-primary" @click="changeDeadline()">Extend deadline</button>
+                <button v-if="!companyRequest.window_ended && companyRequest.replacement_learners.length"
+                  type="button" class="btn btn-outline-primary" @click="approveReplacement">
+                  Approve replacement
+                </button>
+              </div>
+
+              <p>Training time zone · {{ companyRequest.timezone }}</p>
+              <p v-if="companyRequest.recertification">Recertification requested</p>
+              <details v-if="companyRequest.training_events.length" class="mb-3">
+                <summary>Training request history</summary>
+                <ul class="mt-2 mb-0">
+                  <li v-for="event in companyRequest.training_events" :key="event.id" class="mb-2">
+                    <strong>{{ trainingActionLabel(event) }}</strong>
+                    <span v-if="event.details.previous_end_date">
+                      · {{ event.details.previous_end_date }} to {{ event.details.end_date }}
+                    </span>
+                    <p v-if="event.reason" class="mb-0 text-break">{{ event.reason }}</p>
+                  </li>
+                </ul>
+              </details>
+
+              <div v-if="companyRequest.learners?.length"
 
                 class="learners-grid"
 
@@ -878,6 +971,32 @@ const rejectRequest = () => {
                     <h6>{{ learner.name }}</h6>
 
                     <p>{{ learner.email }}</p>
+                    <p v-if="learner.completion_status">{{ learner.completion_status }}</p>
+                    <div v-if="learner.unfinished_enrollment" class="mt-2">
+                      <p>Unfinished enrollment</p>
+                      <p v-for="period in learner.unfinished_enrollment.periods" :key="period.reference">
+                        {{ period.reference }} · {{ period.start }} to {{ period.end }}
+                      </p>
+                      <p v-if="learner.unfinished_enrollment.individual_period">
+                        {{ learner.unfinished_enrollment.individual_period.start }} to {{ learner.unfinished_enrollment.individual_period.end }}
+                      </p>
+                      <button type="button" class="btn btn-sm btn-outline-danger"
+                        @click="recordReason('Close enrollment', 'enrollments.close', { enrollment: learner.unfinished_enrollment.hashid })">
+                        Close enrollment
+                      </button>
+                    </div>
+                    <div v-for="certificate in learner.certificates" :key="certificate.hashid" class="mt-2">
+                      <p>{{ certificate.name }} · {{ certificate.status }}</p>
+                      <p v-if="certificate.revocation_reason" class="text-break">{{ certificate.revocation_reason }}</p>
+                      <button v-if="canApprove && certificate.status === 'issued'" type="button" class="btn btn-sm btn-outline-danger"
+                        @click="recordReason('Revoke certificate', 'certificates.revoke', { certificate: certificate.hashid })">
+                        Revoke certificate
+                      </button>
+                    </div>
+                    <button v-if="canApprove && learner.status === 'approved'" type="button" class="btn btn-sm btn-outline-danger mt-2"
+                      @click="recordReason('Remove learner', 'learners.remove', { learner: learner.id })">
+                      Remove from request
+                    </button>
 
                   </div>
 

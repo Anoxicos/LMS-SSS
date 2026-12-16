@@ -8,6 +8,7 @@ import i18n from '@/i18n'
 
 const t = (...args) => i18n.global.t(...args)
 import PageHeader from '@/Components/page-header.vue'
+import WithdrawCourse from '@/Components/WithdrawCourse.vue'
 
 import './course-viewer.css'
 
@@ -541,6 +542,7 @@ onBeforeUnmount(() => {
   <Layout>
     <Head :title="course.title" />
     <PageHeader :title="$t('ui-course-details')" :page-title="$t('ui-courses')" />
+    <WithdrawCourse :course="course" />
 
     <div class="course-viewer-page protected-content">
       <div class="course-admin-hero">

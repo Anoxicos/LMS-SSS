@@ -64,7 +64,7 @@ const form = useForm({
 
   duree_validite_formation: null,
 
-  certificate_visible_to_learner: true,
+  recertification: false,
 
   learners: [],
 
@@ -1562,52 +1562,6 @@ watch(
 
                   </div>
 
-                  <div
-                    class="certificate-visibility-box"
-                    :class="{ enabled: form.certificate_visible_to_learner }"
-                  >
-                    <div class="certificate-visibility-icon">
-                      <i
-                        :class="
-                          form.certificate_visible_to_learner
-                            ? 'ri-eye-line'
-                            : 'ri-eye-off-line'
-                        "
-                      ></i>
-                    </div>
-
-                    <div class="certificate-visibility-content">
-                      <span>{{ $t('t-certificate-distribution') }}</span>
-                      <strong>
-                        {{
-                          form.certificate_visible_to_learner
-                            ? 'Visible to learners'
-                            : 'Hidden from learners'
-                        }}
-                      </strong>
-                      <small>
-                        {{ $t('ui-when-disabled-certificates-can-still-be-generated-but-') }}
-                      </small>
-                    </div>
-
-                    <div class="form-check form-switch certificate-switch">
-                      <input
-                        id="certificate_visible_to_learner"
-                        v-model="form.certificate_visible_to_learner"
-                        class="form-check-input"
-                        type="checkbox"
-                        role="switch"
-                      />
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="form.errors.certificate_visible_to_learner"
-                    class="invalid-feedback d-block mt-2"
-                  >
-                    {{ form.errors.certificate_visible_to_learner }}
-                  </div>
-
                 </div>
 
               </BCol>
@@ -2018,33 +1972,6 @@ watch(
 
                   <div class="summary-block">
 
-                    <span>{{ $t('t-certificate-distribution-title') }}</span>
-
-                    <strong
-                      :class="
-                        form.certificate_visible_to_learner
-                          ? 'text-success'
-                          : 'text-warning'
-                      "
-                    >
-                      <i
-                        :class="
-                          form.certificate_visible_to_learner
-                            ? 'ri-eye-line me-1'
-                            : 'ri-eye-off-line me-1'
-                        "
-                      ></i>
-                      {{
-                        form.certificate_visible_to_learner
-                          ? 'Visible to learners'
-                          : 'Hidden from learners'
-                      }}
-                    </strong>
-
-                  </div>
-
-                  <div class="summary-block">
-
                     <span>{{ $t('t-requested-accreditations') }}</span>
 
                     <div v-if="selectedAccreditations.length" class="summary-accreditations">
@@ -2086,6 +2013,11 @@ watch(
                       :placeholder="$t('ui-add-optional-notes-for-super-admin')"
 
                     ></textarea>
+
+                    <label class="form-check mt-3">
+                      <input v-model="form.recertification" class="form-check-input" type="checkbox" />
+                      <span class="form-check-label">Require recertification with a fresh enrollment</span>
+                    </label>
 
                   </div>
 

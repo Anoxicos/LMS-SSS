@@ -471,6 +471,8 @@ class CompanyController extends Controller
                 'cert.name',
                 'cert.certificate_number',
                 'cert.issued_at',
+                'cert.revoked_at',
+                'cert.course_version',
                 'u.first_name',
                 'u.middle_name',
                 'u.last_name',
@@ -582,6 +584,7 @@ class CompanyController extends Controller
             'phone' => ['required', 'string', 'max:255'],
             'address' => ['required', 'string', 'max:500'],
             'status' => ['required', 'string', 'in:active,inactive'],
+            'timezone' => ['nullable', 'timezone'],
             'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
         ]);
 
@@ -600,6 +603,7 @@ class CompanyController extends Controller
                 'phone' => $validatedData['phone'],
                 'address' => $validatedData['address'],
                 'status' => $validatedData['status'],
+                'timezone' => $validatedData['timezone'] ?? null,
                 'logo' => $logoPath,
             ]);
 
@@ -635,6 +639,7 @@ class CompanyController extends Controller
             'phone' => ['required', 'string', 'max:255'],
             'address' => ['required', 'string', 'max:500'],
             'status' => ['required', 'string', 'in:active,inactive'],
+            'timezone' => ['sometimes', 'nullable', 'timezone'],
             'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'remove_logo' => ['nullable', 'boolean'],
         ]);
@@ -647,6 +652,9 @@ class CompanyController extends Controller
             $company->phone = $validatedData['phone'];
             $company->address = $validatedData['address'];
             $company->status = $validatedData['status'];
+            if (array_key_exists('timezone', $validatedData)) {
+                $company->timezone = $validatedData['timezone'];
+            }
 
             if ($request->boolean('remove_logo')) {
                 if ($company->logo && Storage::disk('public')->exists($company->logo)) {

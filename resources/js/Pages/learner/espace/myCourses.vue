@@ -341,6 +341,7 @@ const isCourseAccessLocked = enrollment => {
     isEnrollmentExpired(enrollment) ||
     Boolean(enrollment?.course_access_locked) ||
     isTrainingUnavailable(enrollment) ||
+    Boolean(enrollment?.certification_completed) ||
     hasNoExamAttempts(enrollment) ||
     hasPassedExam(enrollment)
   )
@@ -366,6 +367,8 @@ const getButtonLabel = enrollment => {
   if (hasPassedExam(enrollment)) {
     return t('t-view-exam-result')
   }
+
+  if (enrollment?.certification_completed) return 'View certificates'
 
   if (getTrainingAccessState(enrollment) === 'upcoming') {
     return t('t-view-training-details')

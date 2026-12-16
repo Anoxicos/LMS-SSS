@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { useForm } from '@inertiajs/vue3'
 import Swal from 'sweetalert2'
 
+import AccountImportModal from '@/Components/AccountImportModal.vue'
 import LearnerModal from './LearnerModal.vue'
 import Lottie from '@/Components/widgets/lottie.vue'
 import animationData from '@/Components/widgets/msoeawqm.json'
@@ -35,10 +36,14 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  importedLearnerCount: Number,
 })
 
 /* ================= MODAL ================= */
 const modalRef = ref(null)
+const importOpen = ref(false)
+const canImport = computed(() => hasPermission('create learner') &&
+  (props.authUser.role === 'Super-admin' || props.companies.length > 0))
 
 const triggerShowEdit = data => {
   modalRef.value?.showEdit(data)
@@ -370,23 +375,30 @@ const onSort = column => {
                 <i class="ri-search-line search-icon"></i>
               </div>
 
-              <BButton
-                v-if="hasPermission('create learner')"
-                id="create-btn"
-                type="button"
-                variant="primary"
-                class="add-btn user-add-btn"
-                @click="toggleModal"
-              >
-                <i class="ri-add-line align-bottom me-1"></i>
-                {{ $t('ui-add-learner') }}
-              </BButton>
+              <div v-if="hasPermission('create learner')" class="learner-actions d-flex flex-wrap gap-2">
+                <BButton v-if="canImport" type="button" variant="light" class="user-add-btn" @click="importOpen = true">
+                  {{ $t('ui-import-learners') }}
+                </BButton>
+                <BButton
+                  id="create-btn"
+                  type="button"
+                  variant="primary"
+                  class="add-btn user-add-btn"
+                  @click="toggleModal"
+                >
+                  <i class="ri-add-line align-bottom me-1" aria-hidden="true"></i>
+                  {{ $t('ui-add-learner') }}
+                </BButton>
+              </div>
             </div>
           </BCol>
         </BRow>
       </BCardHeader>
 
       <BCardBody>
+        <p v-if="importedLearnerCount" class="alert alert-success" role="status">
+          {{ $t('ui-learners-imported', importedLearnerCount) }}
+        </p>
         <!-- Desktop table -->
         <div class="user-table-wrapper d-none d-xl-block">
           <div class="table-responsive compact-table-responsive">
@@ -512,11 +524,11 @@ const onSort = column => {
 
                       <div
                         class="compact-info-line mt-2"
-                        :title="data.passport_number || '-'"
+                        :title="`${$t('ui-passport-number')}: ${data.passport_number || '-'}`"
                       >
                         <i class="ri-passport-line"></i>
                         <span>
-                          {{ data.passport_number || 'No passport number' }}
+                          <span class="visually-hidden">{{ $t('ui-passport-number') }}: </span>{{ data.passport_number || '-' }}
                         </span>
                       </div>
                     </div>
@@ -848,6 +860,14 @@ const onSort = column => {
     :auth-user="authUser"
   />
 
+  <AccountImportModal
+    v-if="canImport"
+    v-model="importOpen"
+    :companies="companies"
+    :auth-user="authUser"
+    learner
+  />
+
   <!-- Delete modal -->
   <BModal
     v-model="deleteModal"
@@ -932,6 +952,7 @@ const onSort = column => {
 
 .user-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
@@ -940,8 +961,7 @@ const onSort = column => {
 
 .user-filter-box {
   position: relative;
-  width: 240px;
-  min-width: 210px;
+  flex: 1 1 11rem;
 }
 
 .user-filter-box .company-filter {
@@ -963,8 +983,7 @@ const onSort = column => {
 }
 
 .user-search-box {
-  width: 280px;
-  min-width: 230px;
+  flex: 1 1 12rem;
 }
 
 .user-search-box .form-control {
@@ -974,7 +993,7 @@ const onSort = column => {
 }
 
 .user-add-btn {
-  height: 42px;
+  min-height: 44px;
   border-radius: 12px;
   white-space: nowrap;
   padding-inline: 18px;
@@ -1374,13 +1393,6 @@ const onSort = column => {
     justify-content: flex-start;
   }
 
-  .user-filter-box,
-  .user-search-box {
-    flex: 1;
-    width: auto;
-    min-width: 220px;
-  }
-
   .user-mobile-body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1433,10 +1445,13 @@ const onSort = column => {
   }
 
   .user-filter-box,
-  .user-search-box,
-  .user-add-btn {
+  .user-search-box {
+    flex: auto;
     width: 100%;
-    min-width: 100%;
+  }
+
+  .learner-actions > * {
+    flex: 1 0 auto;
   }
 
   .user-mobile-body {

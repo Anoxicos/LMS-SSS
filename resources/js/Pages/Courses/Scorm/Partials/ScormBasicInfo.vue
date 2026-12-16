@@ -557,6 +557,15 @@ const handleScormDrop = event => {
             <div v-if="form.errors.is_published" class="invalid-feedback d-block">
               {{ form.errors.is_published }}
             </div>
+            <div class="mt-3">
+              <label for="scorm-assessment" class="form-label">Certification assessment</label>
+              <select id="scorm-assessment" v-model="form.assessment_type" class="form-select">
+                <option value="final_exam">SafeSky final exam</option>
+                <option value="scorm">Assessment inside SCORM</option>
+                <option value="none">No assessment</option>
+              </select>
+              <div v-if="form.errors.assessment_type" class="invalid-feedback d-block">{{ form.errors.assessment_type }}</div>
+            </div>
           </BCol>
 
           <BCol cols="12">

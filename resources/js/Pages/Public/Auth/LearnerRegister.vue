@@ -89,7 +89,7 @@ const handlePassport = event => {
   if (!['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(ext) || file.size > 5 * 1024 * 1024) {
     form.passport_file = null
     passportName.value = ''
-    passportUploadError.value = 'Choose a PDF or image file up to 5 MB.'
+    passportUploadError.value = t('t-registration-identity-file-invalid')
     return
   }
 
@@ -397,12 +397,11 @@ const submit = () => {
             </label>
 
             <label class="form-field">
-              <span>{{ $t('t-passport-document') }} *</span>
+              <span>{{ $t('t-passport-document') }} {{ $t('ui-optional') }}</span>
 
               <input
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,.webp"
-                :required="!form.passport_file"
                 class="media-drop-target"
                 :class="{ 'is-dragging': passportDragging }"
                 @dragenter.prevent="passportDragging = true"

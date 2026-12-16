@@ -5,8 +5,10 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 use Vinkla\Hashids\Facades\Hashids;
 
 class Enrollment extends Model
@@ -16,6 +18,7 @@ class Enrollment extends Model
     protected $fillable = [
         'user_id',
         'course_id',
+        'delivery_course_id',
         'company_id',
         'company_request_id',
         'current_chapter_id',
@@ -45,6 +48,7 @@ class Enrollment extends Model
         'is_approved' => 'boolean',
 
         'attempts_rest' => 'integer',
+        'closed_at' => 'datetime',
         'duree_validite_formation' => 'integer',
 
         'certificate_visible_to_learner' => 'boolean',
@@ -78,7 +82,23 @@ class Enrollment extends Model
 
     public function course(): BelongsTo
     {
-        return $this->belongsTo(Course::class);
+        return $this->belongsTo(Course::class, 'delivery_course_id')->withoutGlobalScope('catalog_course');
+    }
+
+    public function getDeliveryCourseIdAttribute($value): int
+    {
+        return (int) ($value ?? $this->course_id);
+    }
+
+    public function sourceCourse(): BelongsTo
+    {
+        return $this->belongsTo(Course::class, 'course_id');
+    }
+
+    public function trainingIsWithdrawn(): bool
+    {
+        return (bool) ($this->course?->withdrawn_at
+            ?? ($this->delivery_course_id !== (int) $this->course_id ? $this->sourceCourse?->withdrawn_at : null));
     }
 
     public function company(): BelongsTo
@@ -89,6 +109,94 @@ class Enrollment extends Model
     public function companyRequest(): BelongsTo
     {
         return $this->belongsTo(CompanyRequest::class);
+    }
+
+    public function trainingRequests(): BelongsToMany
+    {
+        return $this->belongsToMany(CompanyRequest::class, 'company_request_user', 'enrollment_id')
+            ->withPivot('status', 'access_approved_at');
+    }
+
+    public function activeTrainingRequests()
+    {
+        $requests = $this->trainingRequests;
+
+        if ($requests->isEmpty() && $this->companyRequest?->status === 'approved') {
+            return collect([$this->companyRequest]);
+        }
+
+        return $requests->filter(fn ($request) => $request->status === 'approved' && $request->pivot->status === 'approved');
+    }
+
+    public function companyTrainingAccess(?Carbon $at = null): array
+    {
+        $at ??= now();
+        $windows = $this->activeTrainingRequests()->map(function ($request) {
+            $start = $request->opensAt();
+            $approval = $request->pivot?->access_approved_at ?? $request->validated_at;
+
+            return [
+                'start' => $approval ? max($start ?? Carbon::parse($approval), Carbon::parse($approval)) : $start,
+                'end' => $request->cutoffAt(),
+            ];
+        })->sortBy('start');
+
+        $cutoff = null;
+        $open = false;
+        foreach ($windows as $window) {
+            if ($open && (!$cutoff || ($window['start'] && $window['start']->gt($cutoff)))) {
+                break;
+            }
+            if (!$open && ($window['start']?->gt($at) || $window['end']?->lte($at))) {
+                continue;
+            }
+            $open = true;
+            $cutoff = max($cutoff, $window['end']);
+            if (!$window['end']) {
+                $cutoff = null;
+                break;
+            }
+        }
+
+        return [
+            'open' => $open && !$this->closed_at && !$this->trainingIsWithdrawn(),
+            'cutoff' => $cutoff,
+            'upcoming' => $windows->first(fn ($window) => $window['start']?->gt($at))['start'] ?? null,
+        ];
+    }
+
+    public function hasTrainingAccess(?Carbon $at = null): bool
+    {
+        $at ??= now();
+        if (!$this->is_approved || $this->closed_at || $this->trainingIsWithdrawn()) {
+            return false;
+        }
+
+        $company = $this->isCompanyEnrollment() || $this->trainingRequests->isNotEmpty();
+        if ($company && $this->companyTrainingAccess($at)['open']) {
+            return true;
+        }
+
+        if ($item = $this->individualRequestCourse) {
+            $date = $at->toDateString();
+
+            return (!$item->start_date || $date >= $item->start_date->toDateString())
+                && (!$item->end_date || $date <= $item->end_date->toDateString());
+        }
+
+        return !$company;
+    }
+
+    public function certificationCompletedAt(): ?Carbon
+    {
+        if (($this->course?->assessment_type ?? 'final_exam') !== 'final_exam') {
+            return $this->completed_at;
+        }
+
+        $exam = $this->exams()->where(fn ($query) => $query->where('passed', true)->orWhere('status', Exam::STATUS_PASSED))
+            ->oldest('submitted_at')->first();
+
+        return $exam ? ($exam->submitted_at ?? $this->completed_at) : null;
     }
 
     public function currentChapter(): BelongsTo
@@ -239,6 +347,10 @@ class Enrollment extends Model
      */
     public function canLearnerAccessCertificate(): bool
     {
+        if ($this->trainingRequests->isNotEmpty()) {
+            return true;
+        }
+
         /*
         |--------------------------------------------------------------------------
         | Individual enrollment

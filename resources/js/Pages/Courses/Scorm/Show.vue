@@ -8,6 +8,7 @@ import { Head, Link } from '@inertiajs/vue3'
 
 import Layout from '@/Layouts/main.vue'
 import PageHeader from '@/Components/page-header.vue'
+import WithdrawCourse from '@/Components/WithdrawCourse.vue'
 
 const props = defineProps({
   course: {
@@ -108,6 +109,7 @@ onBeforeUnmount(() => {
       :title="$t('ui-scorm-course')"
       :page-title="$t('ui-courses')"
     />
+    <WithdrawCourse :course="course" />
 
     <div class="scorm-admin-page">
       <!-- =====================================================

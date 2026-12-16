@@ -217,7 +217,7 @@ const formatPrice = value => {
           class="btn btn-passport"
         >
           <i class="ri-download-2-line me-1"></i>
-          {{ $t('t-passport') }}
+          {{ $t('t-download-passport') }}
         </a>
       </div>
     </header>

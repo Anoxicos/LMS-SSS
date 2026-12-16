@@ -11,6 +11,7 @@ use App\Http\Controllers\LearnerSpaceController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\ScormCourseController;
 use App\Http\Controllers\ScormTrackingController;
+use App\Http\Controllers\TrainingAssetController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\VelzonRoutesController;
 use Illuminate\Support\Facades\Route;
@@ -100,8 +101,10 @@ use Illuminate\Support\Facades\Http;
 
         Route::prefix('users')->name('users.')->group(function () {
             Route::controller(UserController::class)->group(function () {
-                Route::get('/', 'index')->middleware('permission:read user')->name('index');
+                Route::get('/', 'index')->name('index');
                 Route::post('/store', 'store')->middleware('permission:create user')->name('store');
+                Route::post('/import', 'import')->name('import');
+                Route::get('/import/template', 'importTemplate')->name('import.template');
                 Route::post('/update/{hashid}', 'update')->middleware('permission:update user')->name('update');
                 Route::delete('/delete/{hashid}', 'destroy')->middleware('permission:delete user')->name('delete');
             });
@@ -114,6 +117,8 @@ use Illuminate\Support\Facades\Http;
                 Route::get('/', 'index')->middleware('permission:read learner')->name('index');
                 Route::get('/show/{hashid}', 'show')->middleware('permission:read learner')->name('show');
                 Route::post('/store', 'store')->middleware('permission:create learner')->name('store');
+                Route::post('/import', 'import')->middleware('can:create learner')->name('import');
+                Route::get('/import/template', 'importTemplate')->middleware('can:create learner')->name('import.template');
                 Route::post('/update/{hashid}', 'update')->middleware('permission:update learner')->name('update');
                 Route::delete('/delete/{hashid}', 'destroy')->middleware('permission:delete learner')->name('delete');
             });
@@ -132,6 +137,8 @@ use Illuminate\Support\Facades\Http;
 
 
         Route::prefix('admin/courses')->name('courses.')->group(function () {
+            Route::post('/{hashid}/withdraw', [CourseController::class, 'withdraw'])
+                ->middleware(['role:Super-admin', 'permission:update course'])->name('withdraw');
             Route::controller(CourseController::class)->group(function () {
                 Route::get('/', 'index')
                     ->middleware('permission:read course')
@@ -291,6 +298,10 @@ use Illuminate\Support\Facades\Http;
         });
 
 
+        Route::get('/company-requests/decisions', [CompanyRequestController::class, 'decisions'])
+            ->middleware(['role:Admin', 'permission:read company request'])
+            ->name('company-requests.decisions');
+
         Route::prefix('company-requests')->name('company-requests.')->group(function () {
             Route::controller(CompanyRequestController::class)->group(function () {
                 Route::get('/', 'index')
@@ -317,6 +328,14 @@ use Illuminate\Support\Facades\Http;
                     ->middleware('permission:approve company request')
                     ->name('reject');
 
+                Route::middleware(['role:Super-admin', 'permission:approve company request'])->group(function () {
+                    Route::post('/{hashid}/extend', 'extend')->name('extend');
+                    Route::post('/{hashid}/learners/{learner}/remove', 'removeLearner')->name('learners.remove');
+                    Route::post('/{hashid}/replacements/approve', 'approveReplacement')->name('replacements.approve');
+                    Route::post('/{hashid}/enrollments/{enrollment}/close', 'closeEnrollment')->name('enrollments.close');
+                    Route::post('/{hashid}/certificates/{certificate}/revoke', 'revokeCertificate')->name('certificates.revoke');
+                });
+
                 Route::get('/edit/{hashid}', 'edit')
                     ->middleware('permission:update company request')
                     ->name('edit');
@@ -336,6 +355,10 @@ use Illuminate\Support\Facades\Http;
         Route::prefix('learner-space')
             ->name('learner-space.')
             ->group(function () {
+                Route::get('/assets/{enrollment}/scorm/{path}', [TrainingAssetController::class, 'learnerPackage'])
+                    ->where('path', '.+')->name('assets.scorm');
+                Route::get('/assets/{enrollment}/slides/{slide}/{kind}', [TrainingAssetController::class, 'learnerSlide'])
+                    ->name('assets.slide');
                 Route::controller(LearnerSpaceController::class)
                 ->group(function () {
                     Route::get('/dashboard', 'dashboard')
@@ -433,6 +456,11 @@ use Illuminate\Support\Facades\Http;
                 
                 });
         });
+
+        Route::get('/training-preview/{course}/scorm/{path}', [TrainingAssetController::class, 'previewPackage'])
+            ->where('path', '.+')->name('training-preview.scorm');
+        Route::get('/training-preview/slides/{slide}/{kind}', [TrainingAssetController::class, 'previewSlide'])
+            ->name('training-preview.slide');
 
 
         Route::prefix('learner-space')

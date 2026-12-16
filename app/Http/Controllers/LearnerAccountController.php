@@ -42,7 +42,7 @@ class LearnerAccountController extends Controller
                 Rule::unique('users', 'passport_number')->ignore($user->id),
             ],
             'passport_file' => [
-                $user->passport_file ? 'nullable' : 'required',
+                'nullable',
                 'file',
                 'mimes:pdf,jpg,jpeg,png',
                 'max:5120',

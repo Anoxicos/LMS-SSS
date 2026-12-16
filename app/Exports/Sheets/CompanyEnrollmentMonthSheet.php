@@ -3,6 +3,7 @@
 namespace App\Exports\Sheets;
 
 use App\Models\Company;
+use App\Models\CompanyRequest;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +35,7 @@ class CompanyEnrollmentMonthSheet implements
         'learner',
         'email',
         'course',
+        'company_request',
         'status',
         'progress',
         'exam_passed',
@@ -53,7 +55,7 @@ class CompanyEnrollmentMonthSheet implements
 
         'learner' => 'Learner',
         'email' => 'Email',
-        'passport' => 'Passport',
+        'passport' => 'Passport number or CIN',
         'country' => 'Country',
 
         'course_ref' => 'Course Ref',
@@ -138,8 +140,9 @@ class CompanyEnrollmentMonthSheet implements
             ->whereNull('deleted_at')
             ->selectRaw('
                 enrollment_id,
-                COUNT(id) as exam_attempts,
+                SUM(CASE WHEN status <> \'expired\' THEN 1 ELSE 0 END) as exam_attempts,
                 MAX(score) as best_exam_score,
+                MIN(CASE WHEN passed = 1 THEN submitted_at END) as passed_at,
                 MAX(
                     CASE
                         WHEN passed = 1 THEN 1
@@ -168,7 +171,7 @@ class CompanyEnrollmentMonthSheet implements
                 COUNT(cert.id) as certificates_count,
 
                 GROUP_CONCAT(
-                    DISTINCT cert.certificate_number
+                    DISTINCT CONCAT(cert.certificate_number, CASE WHEN cert.revoked_at IS NULL THEN '' ELSE ' (revoked)' END)
                     ORDER BY cert.id
                     SEPARATOR ' | '
                 ) as certificate_numbers,
@@ -215,12 +218,9 @@ class CompanyEnrollmentMonthSheet implements
                 '=',
                 'e.course_id'
             )
-            ->leftJoin(
-                'company_requests as cr',
-                'cr.id',
-                '=',
-                'e.company_request_id'
-            )
+            ->leftJoin('courses as version', 'version.id', '=', 'e.delivery_course_id')
+            ->leftJoin('company_request_user as cru', 'cru.enrollment_id', '=', 'e.id')
+            ->leftJoin('company_requests as cr', 'cr.id', '=', DB::raw('COALESCE(cru.company_request_id, e.company_request_id)'))
             ->leftJoinSub(
                 $examStats,
                 'exam_stats',
@@ -244,11 +244,10 @@ class CompanyEnrollmentMonthSheet implements
                 }
             )
             ->where(
-                'e.company_id',
-                $this->company->id
+                DB::raw('COALESCE(cr.company_id, e.company_id)'), $this->company->id
             )
             ->whereBetween(
-                'e.created_at',
+                DB::raw('COALESCE(cru.access_approved_at, e.created_at)'),
                 [
                     $this->startDate,
                     $this->endDate,
@@ -259,7 +258,7 @@ class CompanyEnrollmentMonthSheet implements
             ->orderBy('u.first_name')
             ->select([
                 'e.id',
-                'e.created_at',
+                DB::raw('COALESCE(cru.access_approved_at, e.created_at) as created_at'),
 
                 'u.first_name',
                 'u.middle_name',
@@ -280,6 +279,11 @@ class CompanyEnrollmentMonthSheet implements
                 'e.started_at',
                 'e.completed_at',
                 'e.expired_at',
+                'cru.status as grant_status',
+                'cr.start_date',
+                'cr.end_date',
+                'cr.timezone',
+                DB::raw('COALESCE(version.assessment_type, c.assessment_type) as assessment_type'),
 
                 'e.duree_validite_formation',
                 'e.attempts_rest',
@@ -287,6 +291,7 @@ class CompanyEnrollmentMonthSheet implements
                 'exam_stats.exam_attempts',
                 'exam_stats.best_exam_score',
                 'exam_stats.exam_passed',
+                'exam_stats.passed_at',
 
                 'certificate_stats.certificates_count',
                 'certificate_stats.certificate_numbers',
@@ -308,6 +313,17 @@ class CompanyEnrollmentMonthSheet implements
 
                 $hasCertificate =
                     (int) ($row->certificates_count ?? 0) > 0;
+                $period = new CompanyRequest(['start_date' => $row->start_date, 'end_date' => $row->end_date, 'timezone' => $row->timezone]);
+                $completion = $row->assessment_type === 'final_exam' ? $row->passed_at : $row->completed_at;
+                $status = $row->grant_status === 'removed' ? 'Removed' : $row->status;
+                if ($completion && $row->company_request_reference) {
+                    $completedAt = Carbon::parse($completion);
+                    $status = match (true) {
+                        $period->opensAt() && $completedAt->lt($period->opensAt()) => 'Previously completed',
+                        $period->cutoffAt() && $completedAt->gte($period->cutoffAt()) => 'Completed late',
+                        default => 'Completed on time',
+                    };
+                }
 
                 /*
                 |--------------------------------------------------------------------------
@@ -351,7 +367,7 @@ class CompanyEnrollmentMonthSheet implements
                         $row->access_type ?: '-',
 
                     'status' =>
-                        $row->status ?: '-',
+                        $status ?: '-',
 
                     'progress' =>
                         (float) (

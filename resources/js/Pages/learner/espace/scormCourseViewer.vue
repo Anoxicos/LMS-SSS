@@ -1,6 +1,6 @@
 <script setup>
 
-import { Head, router } from '@inertiajs/vue3'
+import { Head, Link, router } from '@inertiajs/vue3'
 
 import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -85,6 +85,8 @@ const trainingPeriodLabel = computed(() => {
 })
 
 const scormCompleted = ref(Boolean(props.enrollment.course_completed))
+const certificationCompleted = ref(Boolean(props.enrollment.certification_completed))
+const usesFinalExam = computed(() => props.enrollment.assessment_type === 'final_exam')
 
 /*
 |--------------------------------------------------------------------------
@@ -899,6 +901,7 @@ const applyLaravelEnrollmentState = freshEnrollment => {
 }
 
 const verifyCompletionWithLaravel = () => {
+  if (!usesFinalExam.value) return
   if (serverCompletionConfirmed.value) return
   if (!isCourseProgressCompleted.value) return
   if (completionVerificationInProgress.value) return
@@ -1313,6 +1316,8 @@ const updateCourseProgressFromCommit = response => {
    * alone. The learner is ready only when Laravel explicitly confirms the
    * course completion AND the right to start the exam.
    */
+  if (response?.certification_completed) certificationCompleted.value = true
+
   if (responseConfirmsExamReady(response)) {
     scormCompleted.value = true
     runtimeCompletionReported.value = true
@@ -1869,7 +1874,7 @@ onBeforeUnmount(() => {
       </section>
 
       <aside class="course-sidebar" aria-labelledby="scorm-course-details" :inert="isExpanded">
-        <section class="exam-status">
+        <section v-if="usesFinalExam" class="exam-status">
           <h2>{{ $t('ui-final-exam') }}</h2>
           <p>{{ finalExamHelperText }}</p>
           <p class="exam-attempts">{{ $t('t-attempts-remaining') }} <strong>{{ attemptsRemaining }}</strong></p>
@@ -1880,6 +1885,14 @@ onBeforeUnmount(() => {
           <span v-else-if="completionSyncInProgress" class="exam-attempts" role="status">
             {{ $t('ui-synchronizing') }}
           </span>
+        </section>
+        <section v-else class="exam-status">
+          <h2>Certificate</h2>
+          <Link v-if="certificationCompleted" class="exam-button" :href="route('learner-space.course-finish', enrollmentHashid)">
+            View certificates
+          </Link>
+          <p v-else-if="enrollment.assessment_type === 'scorm'">Complete the course and pass its assessment.</p>
+          <p v-else>Complete the course to earn your certificate.</p>
         </section>
 
         <section class="course-details">

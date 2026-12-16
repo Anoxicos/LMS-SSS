@@ -488,7 +488,7 @@ defineExpose({
           <div class="upload-panel mt-3">
             <div class="upload-panel-title">
               <i class="ri-passport-line"></i>
-              {{ $t('ui-passport-document') }}
+              {{ $t('ui-passport-document') }} {{ $t('ui-optional') }}
             </div>
 
             <input

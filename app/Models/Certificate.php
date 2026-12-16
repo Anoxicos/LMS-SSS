@@ -22,19 +22,27 @@ class Certificate extends Model
         'certificate_number',
         'file_path',
         'issued_at',
+        'course_version',
     ];
 
     protected $casts = [
         'issued_at' => 'datetime',
+        'revoked_at' => 'datetime',
     ];
 
     protected $appends = [
         'hashid',
+        'status',
     ];
 
     public function getHashidAttribute(): string
     {
         return Hashids::encode($this->getKey());
+    }
+
+    public function getStatusAttribute(): string
+    {
+        return $this->revoked_at ? 'revoked' : 'issued';
     }
 
     public function enrollment(): BelongsTo

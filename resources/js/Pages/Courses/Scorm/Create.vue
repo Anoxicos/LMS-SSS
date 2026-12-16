@@ -38,6 +38,7 @@ const form = useForm({
   price: 0,
   currency: 'MAD',
   is_published: false,
+  assessment_type: 'final_exam',
   tags: [],
 
   image: null,

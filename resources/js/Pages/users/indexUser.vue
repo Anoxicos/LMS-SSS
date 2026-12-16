@@ -21,6 +21,7 @@ defineProps({
     type: Object,
     default: () => ({}),
   },
+  importedUserCount: Number,
 })
 </script>
 
@@ -40,6 +41,7 @@ defineProps({
           :roles="roles"
           :companies="companies"
           :auth-user="authUser"
+          :imported-user-count="importedUserCount"
         />
       </BCol>
     </BRow>

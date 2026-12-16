@@ -1975,6 +1975,7 @@ const enrollmentStatusOptions = computed(() => ({
                       <i class="ri-hashtag"></i>
 
                       {{ certificate.certificate_number }}
+                      <strong v-if="certificate.revoked_at"> · Revoked</strong>
 
                     </span>
 

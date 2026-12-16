@@ -16,6 +16,7 @@ class PermissionsSeeder extends Seeder
         $permissions = [
             'read user',
             'create user',
+            'import user',
             'update user',
             'delete user',
             'read learner',

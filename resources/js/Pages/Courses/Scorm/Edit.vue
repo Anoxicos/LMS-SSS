@@ -32,6 +32,10 @@ const props = defineProps({
     type: Number,
     default: 1,
   },
+  bankQuestions: {
+    type: Array,
+    default: () => [],
+  },
 })
 
 const toBoolean = (value) => {
@@ -69,6 +73,7 @@ const form = useForm({
   price: 0,
   currency: 'MAD',
   is_published: false,
+  assessment_type: 'final_exam',
   tags: [],
 
   image: null,
@@ -114,6 +119,7 @@ watch(
     form.price = course.price || 0
     form.currency = course.currency || 'MAD'
     form.is_published = toBoolean(course.is_published)
+    form.assessment_type = course.assessment_type || 'final_exam'
     form.tags = course.tags?.map((tag) => tag.id) || []
 
     form.image = null
@@ -399,12 +405,10 @@ const saveCurrentStep = (goNext = false) => {
           <CoursePlan
             v-if="currentStep === 2"
             :form="form"
+            :bank-questions="bankQuestions"
             :course-id="course.id"
-            :course-hashid="course.hashid"
             :course-route-key="course.hashid"
-            :edit-route-key="course.hashid"
             route-prefix="courses.scorm"
-            :plan-step="2"
           />
 
           <ScormReview

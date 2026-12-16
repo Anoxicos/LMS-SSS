@@ -24,6 +24,7 @@ const form = useForm({
   email: '',
   phone: '',
   address: '',
+  timezone: '',
   status: 'active',
   logo: null,
   remove_logo: false,
@@ -63,6 +64,7 @@ const showEdit = (data) => {
   form.email = data.email ?? ''
   form.phone = data.phone ?? ''
   form.address = data.address ?? ''
+  form.timezone = data.timezone ?? ''
   form.status = data.status ?? 'active'
   form.logo = null
   form.remove_logo = false
@@ -335,6 +337,13 @@ defineExpose({
               {{ form.errors.status }}
             </div>
           </div>
+        </BCol>
+
+        <BCol lg="12">
+          <label for="company-timezone" class="form-label">Training time zone</label>
+          <input id="company-timezone" v-model="form.timezone" class="form-control" placeholder="Africa/Casablanca"
+            :class="{ 'is-invalid': form.errors.timezone }" />
+          <div v-if="form.errors.timezone" class="invalid-feedback">{{ form.errors.timezone }}</div>
         </BCol>
 
         <BCol lg="12">

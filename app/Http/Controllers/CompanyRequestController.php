@@ -2,6 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CompanyTraining;
+use App\Models\Certificate;
+use Illuminate\Validation\ValidationException;
+
 use App\Models\User;
 use App\Models\Category;
 use App\Models\Enrollment;
@@ -22,6 +26,25 @@ use Vinkla\Hashids\Facades\Hashids;
 
 class CompanyRequestController extends Controller
 {
+    public function decisions(Request $request)
+    {
+        $user = $request->user();
+        $decisions = CompanyRequest::query()
+            ->where('requested_by_id', $user->id)
+            ->where('company_id', $user->company_id)
+            ->whereNull('deleted_at')
+            ->whereIn('status', ['approved', 'rejected'])
+            ->whereNotNull('validated_at')
+            ->orderBy('validated_at')
+            ->orderBy('id')
+            ->cursorPaginate(20, ['id', 'reference', 'status', 'validated_at']);
+
+        return response()->json([
+            'items' => $decisions->items(),
+            'cursor' => $decisions->isEmpty() ? null : $decisions->getCursorForItem($decisions->last())->encode(),
+        ]);
+    }
+
     public function index()
     {
         $user = auth()->user();
@@ -153,10 +176,10 @@ class CompanyRequestController extends Controller
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'duree_validite_formation' => ['nullable', 'integer', 'min:1', 'max:1200'],
-            'certificate_visible_to_learner' => ['required', 'boolean'],
             'learners' => ['required', 'array', 'min:1'],
             'learners.*' => ['required', 'integer', 'distinct', 'exists:users,id'],
             'notes' => ['nullable', 'string', 'max:2000'],
+            'recertification' => ['sometimes', 'boolean'],
         ], [
             'accreditation_ids.required' => __('Please select at least one accreditation.'),
             'accreditation_ids.min' => __('Please select at least one accreditation.'),
@@ -203,9 +226,10 @@ class CompanyRequestController extends Controller
                 'duree_validite_formation' => $this->normalizeNullableInteger(
                     $validated['duree_validite_formation'] ?? null
                 ),
-                'certificate_visible_to_learner' => (bool) $validated['certificate_visible_to_learner'],
+                'certificate_visible_to_learner' => true,
                 'requested_by_id' => $user->id,
                 'notes' => $validated['notes'] ?? null,
+                'recertification' => (bool) ($validated['recertification'] ?? false),
             ]);
 
             $companyRequest->accreditations()->sync(
@@ -259,6 +283,21 @@ class CompanyRequestController extends Controller
             abort(403);
         }
 
+        $canApprove = $user->hasRole('Super-admin') && $user->can('approve company request');
+        $companyRequest->timezone ??= $companyRequest->status === 'pending'
+            ? ($companyRequest->company?->timezone ?? config('app.timezone'))
+            : config('app.timezone');
+        $enrollments = Enrollment::query()->with(['course', 'certificates', 'trainingRequests', 'individualRequestCourse'])
+            ->where('course_id', $companyRequest->course_id)
+            ->whereIn('user_id', $companyRequest->users->modelKeys())->latest('id')->get();
+        $replacementLearners = $canApprove && $companyRequest->status === 'approved'
+            ? User::role('Learner')->where('company_id', $companyRequest->company_id)
+                ->whereNotIn('id', $companyRequest->users->where('pivot.status', 'approved')->modelKeys())
+                ->orderBy('first_name')->orderBy('middle_name')->orderBy('last_name')
+                ->get(['id', 'first_name', 'middle_name', 'last_name'])
+                ->map(fn (User $learner) => ['id' => $learner->id, 'name' => $learner->name])
+            : [];
+
         return Inertia::render('CompanyRequests/Show', [
             'companyRequest' => [
                 'id' => $companyRequest->id,
@@ -268,6 +307,19 @@ class CompanyRequestController extends Controller
                 'notes' => $companyRequest->notes,
                 'start_date' => $this->formatDateValue($companyRequest->start_date),
                 'end_date' => $this->formatDateValue($companyRequest->end_date),
+                'timezone' => $companyRequest->timezone,
+                'window_ended' => $companyRequest->cutoffAt()?->lte(now()) ?? false,
+                'recertification' => $companyRequest->recertification,
+                'replacement_learners' => $replacementLearners,
+                'training_events' => DB::table('training_events')
+                    ->where('subject_type', $companyRequest->getMorphClass())
+                    ->where('subject_id', $companyRequest->id)->latest('id')
+                    ->get(['id', 'action', 'reason', 'details', 'created_at'])
+                    ->map(function ($event) {
+                        $event->details = json_decode($event->details, true, flags: JSON_THROW_ON_ERROR);
+
+                        return $event;
+                    }),
                 'duree_validite_formation' => $this->normalizeNullableInteger(
                     $companyRequest->duree_validite_formation
                 ),
@@ -307,18 +359,37 @@ class CompanyRequestController extends Controller
                     ->map(fn ($accreditation) => $this->formatAccreditation($accreditation))
                     ->values(),
 
-                'learners' => $companyRequest->users->map(function ($learner) {
+                'learners' => $companyRequest->users->map(function ($learner) use ($companyRequest, $enrollments, $canApprove) {
+                    $enrollment = $enrollments->find($learner->pivot->enrollment_id);
+                    $unfinished = $canApprove && $companyRequest->recertification && $companyRequest->status === 'pending'
+                        ? $enrollments->where('user_id', $learner->id)->first(fn ($record) => $record->is_approved && !$record->closed_at && !$record->certificationCompletedAt())
+                        : null;
+
                     return [
                         'id' => $learner->id,
                         'name' => $learner->name,
                         'email' => $learner->email,
                         'photo_url' => $learner->profile_photo_url ?? null,
                         'status' => $learner->pivot->status,
+                        'completion_status' => $enrollment ? $companyRequest->completionStatus($enrollment) : null,
+                        'certificates' => $enrollment?->certificates->map->only(['hashid', 'name', 'status', 'course_version', 'revocation_reason']),
+                        'unfinished_enrollment' => $unfinished ? [
+                            'hashid' => $unfinished->hashid,
+                            'periods' => $unfinished->activeTrainingRequests()->map(fn ($grant) => [
+                                'reference' => $grant->reference,
+                                'start' => $grant->start_date?->toDateString(),
+                                'end' => $grant->end_date?->toDateString(),
+                            ])->values(),
+                            'individual_period' => $unfinished->individualRequestCourse ? [
+                                'start' => $unfinished->individualRequestCourse->start_date?->toDateString(),
+                                'end' => $unfinished->individualRequestCourse->end_date?->toDateString(),
+                            ] : null,
+                        ] : null,
                     ];
                 })->values(),
             ],
 
-            'canApprove' => $user->can('approve company request'),
+            'canApprove' => $canApprove,
         ]);
     }
 
@@ -519,7 +590,6 @@ class CompanyRequestController extends Controller
             $rules['start_date'] = ['required', 'date'];
             $rules['end_date'] = ['required', 'date', 'after_or_equal:start_date'];
             $rules['duree_validite_formation'] = ['nullable', 'integer', 'min:1', 'max:1200'];
-            $rules['certificate_visible_to_learner'] = ['required', 'boolean'];
         }
 
         $validated = $request->validate($rules, [
@@ -696,6 +766,10 @@ class CompanyRequestController extends Controller
                 $removedLearnerIds,
                 $originalCourseId
             ) {
+                $currentStatus = CompanyRequest::query()->lockForUpdate()->findOrFail($companyRequest->id)->status;
+                if ($currentStatus !== $companyRequest->status) {
+                    throw new \RuntimeException(__('The training request changed. Reload it before making edits.'));
+                }
                 foreach ($removedLearnerIds as $removedLearnerId) {
                     if ($this->learnerStartedCourse(
                         (int) $removedLearnerId,
@@ -715,7 +789,7 @@ class CompanyRequestController extends Controller
                     'duree_validite_formation' => $this->normalizeNullableInteger(
                         $validated['duree_validite_formation'] ?? null
                     ),
-                    'certificate_visible_to_learner' => (bool) $validated['certificate_visible_to_learner'],
+                    'certificate_visible_to_learner' => true,
                     'notes' => $validated['notes'] ?? $companyRequest->notes,
                 ]);
 
@@ -755,8 +829,13 @@ class CompanyRequestController extends Controller
             ->with('success', __('Request updated successfully.'));
     }
 
-    public function approve($hashid)
+    public function approve(Request $request, $hashid, CompanyTraining $training)
     {
+        abort_unless($request->user()->hasRole('Super-admin'), 403);
+        $validated = $request->validate([
+            'end_date' => ['nullable', 'date_format:Y-m-d'],
+            'reason' => ['required_with:end_date', 'nullable', 'string', 'max:2000'],
+        ]);
         $id = Hashids::decode($hashid)[0] ?? null;
 
         if (!$id) {
@@ -771,6 +850,10 @@ class CompanyRequestController extends Controller
             'validatedBy',
             'accreditations',
         ])->findOrFail($id);
+
+        if ($companyRequest->status === 'approved') {
+            return redirect()->route('company-requests.show', $hashid);
+        }
 
         if ($companyRequest->status !== 'pending') {
             return back()->withErrors([
@@ -790,71 +873,45 @@ class CompanyRequestController extends Controller
             ]);
         }
 
-        DB::transaction(function () use ($companyRequest) {
-            foreach ($companyRequest->users as $learner) {
-                $enrollment = Enrollment::firstOrCreate(
-                    [
-                        'user_id' => $learner->id,
-                        'course_id' => $companyRequest->course_id,
-                        'company_request_id' => $companyRequest->id,
-                    ],
-                    [
-                        'company_id' => $companyRequest->company_id,
-                        'access_type' => 'company',
-                        'status' => 'not_started',
-                        'progress_percent' => 0,
-                        'is_approved' => true,
-                        'attempts_rest' => 3,
-                        'duree_validite_formation' => $this->normalizeNullableInteger(
-                            $companyRequest->duree_validite_formation
-                        ),
-                        'certificate_visible_to_learner' => (bool) $companyRequest->certificate_visible_to_learner,
-                    ]
-                );
+        $approved = DB::transaction(function () use ($id, $validated, $training) {
+            $companyRequest = CompanyRequest::with(['company', 'users'])->lockForUpdate()->findOrFail($id);
+            if ($companyRequest->status === 'approved') {
+                return false;
+            }
+            abort_unless($companyRequest->status === 'pending', 409);
 
-                /*
-                |------------------------------------------------------------------
-                | Synchronize an enrollment that already exists
-                |------------------------------------------------------------------
-                |
-                | Existing progress, attempts and completion dates are preserved.
-                |
-                */
-                if (!$enrollment->wasRecentlyCreated) {
-                    $enrollment->update([
-                        'company_id' => $companyRequest->company_id,
-                        'access_type' => 'company',
-                        'is_approved' => true,
-                        'duree_validite_formation' => $this->normalizeNullableInteger(
-                            $companyRequest->duree_validite_formation
-                        ),
-                        'certificate_visible_to_learner' => (bool) $companyRequest->certificate_visible_to_learner,
-                    ]);
-                }
-
-                $companyRequest->users()->updateExistingPivot($learner->id, [
-                    'status' => 'approved',
-                ]);
+            $course = $companyRequest->course()->lockForUpdate()->firstOrFail();
+            if (!$course->is_published || $course->withdrawn_at) {
+                throw ValidationException::withMessages(['course_id' => __('This course is unavailable for approval.')]);
             }
 
-            $companyRequest->update([
+            $companyRequest->timezone = $companyRequest->company->timezone ?? config('app.timezone');
+            if (!empty($validated['end_date'])) {
+                $training->changeDeadline($companyRequest, $validated['end_date'], $validated['reason']);
+            }
+            if ($companyRequest->cutoffAt()->lte(now())) {
+                throw ValidationException::withMessages(['end_date' => __('Enter a new end date and the reason for changing it.')]);
+            }
+
+            foreach ($companyRequest->users->sortBy('id') as $learner) {
+                $training->assign($companyRequest, $learner);
+            }
+
+            $companyRequest->fill([
                 'status' => 'approved',
+                'certificate_visible_to_learner' => true,
                 'validated_by_id' => auth()->id(),
                 'validated_at' => now(),
-            ]);
-        });
+            ])->save();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Email notifications after successful transaction
-        |--------------------------------------------------------------------------
-        |
-        | 1. Inform the company that the request was approved.
-        | 2. Inform every learner that the course is available.
-        |
-        | Email failures are logged and never roll back the approval.
-        |
-        */
+            $training->synchronizeAttempts($companyRequest, false);
+
+            return true;
+        }, 3);
+
+        if (!$approved) {
+            return redirect()->route('company-requests.show', $hashid);
+        }
         $companyRequest->refresh();
         $companyRequest->load([
             'company',
@@ -878,8 +935,123 @@ class CompanyRequestController extends Controller
             );
     }
 
+    public function extend(Request $request, string $hashid, CompanyTraining $training)
+    {
+        $validated = $request->validate([
+            'end_date' => ['required', 'date_format:Y-m-d'],
+            'reason' => ['required', 'string', 'max:2000'],
+        ]);
+
+        DB::transaction(function () use ($hashid, $validated, $training) {
+            $trainingRequest = $this->lockApprovedRequest($hashid);
+            $training->synchronizeAttempts($trainingRequest, true);
+            $training->changeDeadline($trainingRequest, $validated['end_date'], $validated['reason']);
+            $training->synchronizeAttempts($trainingRequest, false);
+        }, 3);
+
+        return back()->with('success', __('Training deadline extended.'));
+    }
+
+    public function removeLearner(Request $request, string $hashid, int $learner, CompanyTraining $training)
+    {
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:2000']]);
+
+        DB::transaction(function () use ($hashid, $learner, $validated, $training) {
+            $trainingRequest = $this->lockApprovedRequest($hashid);
+            $member = $trainingRequest->users()->whereKey($learner)->firstOrFail();
+            abort_unless($member->pivot->status === 'approved', 409);
+
+            $training->synchronizeAttempts($trainingRequest, true);
+            $trainingRequest->users()->updateExistingPivot($learner, ['status' => 'removed']);
+            $training->synchronizeAttempts($trainingRequest, false);
+            CompanyTraining::record($trainingRequest, 'learner_removed', $validated['reason'], [
+                'learner_id' => $learner, 'enrollment_id' => $member->pivot->enrollment_id,
+            ]);
+        }, 3);
+
+        return back()->with('success', __('Learner removed from this training request.'));
+    }
+
+    public function approveReplacement(Request $request, string $hashid, CompanyTraining $training)
+    {
+        $validated = $request->validate(['learner_id' => ['required', 'integer']]);
+
+        DB::transaction(function () use ($hashid, $validated, $training) {
+            $trainingRequest = $this->lockApprovedRequest($hashid);
+            $course = $trainingRequest->course()->lockForUpdate()->firstOrFail();
+            if ($trainingRequest->cutoffAt()->lte(now()) || !$course->is_published || $course->withdrawn_at) {
+                throw ValidationException::withMessages(['learner_id' => __('The training window and course must be available before approving a replacement.')]);
+            }
+
+            $learner = User::role('Learner')->where('company_id', $trainingRequest->company_id)->findOrFail($validated['learner_id']);
+            if ($trainingRequest->users()->whereKey($learner->id)->wherePivot('status', 'approved')->exists()) {
+                return;
+            }
+
+            $enrollment = $training->assign($trainingRequest, $learner);
+            $training->synchronizeAttempts($trainingRequest, false);
+            CompanyTraining::record($trainingRequest, 'replacement_approved', null, [
+                'learner_id' => $learner->id, 'enrollment_id' => $enrollment->id,
+            ]);
+        }, 3);
+
+        return back()->with('success', __('Replacement learner approved.'));
+    }
+
+    public function closeEnrollment(Request $request, string $hashid, string $enrollment)
+    {
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:2000']]);
+
+        DB::transaction(function () use ($hashid, $enrollment, $validated) {
+            $trainingRequest = CompanyRequest::query()->lockForUpdate()->findOrFail(Hashids::decode($hashid)[0] ?? null);
+            abort_unless($trainingRequest->status === 'pending' && $trainingRequest->recertification, 409);
+            $record = Enrollment::query()->whereKey(Enrollment::decodeHashid($enrollment))
+                ->where('course_id', $trainingRequest->course_id)
+                ->whereIn('user_id', $trainingRequest->users()->select('users.id'))
+                ->lockForUpdate()->firstOrFail();
+            abort_if($record->closed_at || $record->certificationCompletedAt(), 409);
+
+            $record->forceFill(['closed_at' => now()])->save();
+            foreach ($record->exams()->inProgress()->get() as $exam) {
+                $exam->setRelation('enrollment', $record);
+                CompanyTraining::expireAttempt($exam);
+            }
+            CompanyTraining::record($record, 'enrollment_closed', $validated['reason']);
+        }, 3);
+
+        return back()->with('success', __('Unfinished enrollment closed.'));
+    }
+
+    public function revokeCertificate(Request $request, string $hashid, string $certificate)
+    {
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:2000']]);
+
+        DB::transaction(function () use ($hashid, $certificate, $validated) {
+            $trainingRequest = $this->lockApprovedRequest($hashid);
+            $enrollments = $trainingRequest->users()->pluck('company_request_user.enrollment_id')->filter();
+            $record = Certificate::query()->whereIn('enrollment_id', $enrollments)
+                ->lockForUpdate()->findOrFail(Hashids::decode($certificate)[0] ?? null);
+
+            if (!$record->revoked_at) {
+                $record->forceFill(['revoked_at' => now(), 'revocation_reason' => $validated['reason']])->save();
+                CompanyTraining::record($record, 'certificate_revoked', $validated['reason']);
+            }
+        }, 3);
+
+        return back()->with('success', __('Certificate revoked.'));
+    }
+
+    private function lockApprovedRequest(string $hashid): CompanyRequest
+    {
+        $trainingRequest = CompanyRequest::query()->lockForUpdate()->findOrFail(Hashids::decode($hashid)[0] ?? null);
+        abort_unless($trainingRequest->status === 'approved', 409);
+
+        return $trainingRequest;
+    }
+
     public function reject(Request $request, $hashid)
     {
+        abort_unless($request->user()->hasRole('Super-admin'), 403);
         $request->validate([
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -906,6 +1078,9 @@ class CompanyRequestController extends Controller
         }
 
         DB::transaction(function () use ($companyRequest, $request) {
+            $companyRequest = CompanyRequest::with('users')->lockForUpdate()->findOrFail($companyRequest->id);
+            abort_unless($companyRequest->status === 'pending', 409);
+
             foreach ($companyRequest->users as $learner) {
                 $companyRequest->users()->updateExistingPivot($learner->id, [
                     'status' => 'rejected',

@@ -20,6 +20,7 @@ class Company extends Model
         'address',
         'status',
         'logo',
+        'timezone',
     ];
 
     protected $appends = [

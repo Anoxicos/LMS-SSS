@@ -51,6 +51,7 @@ class Exam extends Model
         'duration_seconds',
 
         'expires_at',
+        'training_cutoff_at',
         'submission_type',
         'auto_submitted_at',
     ];
@@ -79,6 +80,7 @@ class Exam extends Model
         'submitted_at' => 'datetime',
 
         'expires_at' => 'datetime',
+        'training_cutoff_at' => 'datetime',
         'auto_submitted_at' => 'datetime',
     ];
 

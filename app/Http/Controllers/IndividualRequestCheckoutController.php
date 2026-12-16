@@ -228,7 +228,6 @@ class IndividualRequestCheckoutController extends Controller
             $user->date_of_birth,
             $user->place_of_birth,
             $user->passport_number,
-            $user->passport_file,
         ])->every(fn ($value) => filled($value));
     }
 

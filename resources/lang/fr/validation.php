@@ -19,7 +19,7 @@ return [
         'country' => 'pays',
         'date_of_birth' => 'date de naissance',
         'place_of_birth' => 'lieu de naissance',
-        'passport_number' => 'numéro de passeport',
-        'passport_file' => 'document de passeport',
+        'passport_number' => 'numéro de passeport ou CIN',
+        'passport_file' => 'justificatif d’identité',
     ],
 ];

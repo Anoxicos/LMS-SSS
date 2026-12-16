@@ -118,13 +118,13 @@ import simplebar from 'simplebar-vue'
 import { layoutMethods } from '@/state/helpers'
 import i18n from '../i18n'
 
-import us_flag from '@assets/images/flags/us.svg'
+import englandFlag from '@assets/images/flags/gb-eng.svg'
 import spain from '@assets/images/flags/spain.svg'
 import germany from '@assets/images/flags/germany.svg'
 import italy from '@assets/images/flags/italy.svg'
 import russia from '@assets/images/flags/russia.svg'
 import china from '@assets/images/flags/china.svg'
-import french from '@assets/images/flags/french.svg'
+import franceFlag from '@assets/images/flags/fr.svg'
 import ae from '@assets/images/flags/ae.svg'
 
 import img1 from '@assets/images/products/img-1.png'
@@ -144,8 +144,8 @@ export default {
       is_hidden: false,
 
       languages: [
-        { flag: us_flag, language: 'en', title: 'English' },
-        { flag: french, language: 'fr', title: 'Français' },
+        { flag: englandFlag, language: 'en', title: 'English' },
+        { flag: franceFlag, language: 'fr', title: 'Français' },
       ],
 
       cartItems: [
@@ -193,7 +193,7 @@ export default {
 
       lan: typeof window !== 'undefined' && window.localStorage.getItem('lms_language') === 'fr' ? 'fr' : 'en',
       text: null,
-      flag: null,
+
       value: null,
       myVar: 1,
       removeNavigateListener: null,
@@ -209,18 +209,6 @@ export default {
   },
 
   mounted() {
-    this.flag = this.$i18n?.locale || i18n.global?.locale || i18n.locale
-
-    this.languages.forEach((item) => {
-      if (item.language === this.flag) {
-        const headerLangImg = document.getElementById('header-lang-img')
-
-        if (headerLangImg) {
-          headerLangImg.setAttribute('src', item.flag)
-        }
-      }
-    })
-
     document.addEventListener('scroll', this.handleTopbarShadow)
     this.removeNavigateListener = router.on('navigate', () => {
       document.body.classList.remove('vertical-sidebar-enable')
@@ -362,22 +350,15 @@ export default {
       }
     },
 
-    setLanguage(locale, country, flag) {
+    toggleLanguage() {
+      const locale = this.lan === 'en' ? 'fr' : 'en'
       this.lan = locale
-      this.text = country
-      this.flag = flag
 
       window.localStorage.setItem('lms_language', locale)
       document.cookie = `lms_language=${locale}; path=/; max-age=31536000; samesite=lax`
       window.axios.defaults.headers.common['X-Locale'] = locale
       document.documentElement.setAttribute('lang', locale)
       document.documentElement.setAttribute('dir', 'ltr')
-
-      const headerLangImg = document.getElementById('header-lang-img')
-
-      if (headerLangImg) {
-        headerLangImg.setAttribute('src', flag)
-      }
 
       if (i18n.global) {
         i18n.global.locale = locale
@@ -501,12 +482,12 @@ export default {
             <BButton
               type="button"
               variant="ghost-secondary"
-              class="btn-topbar d-inline-flex align-items-center gap-2"
+              class="btn-topbar w-auto d-inline-flex align-items-center gap-2"
               :aria-label="lan === 'fr' ? 'Switch language to English' : 'Passer l’interface en français'"
               :title="lan === 'fr' ? 'Switch language to English' : 'Passer l’interface en français'"
               @click="toggleLanguage"
             >
-              <img :src="flag" alt="" width="20" height="15" />
+              <img :src="languages.find(item => item.language === lan).flag" alt="" width="20" height="15" />
               <span>{{ lan.toUpperCase() }}</span>
             </BButton>
           </div>

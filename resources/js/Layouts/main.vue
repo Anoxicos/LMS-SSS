@@ -6,6 +6,7 @@ import Horizontal from "./horizontal.vue";
 import TwoColumns from "./twocolumn.vue";
 
 import SuperAdminPendingReminder from "@/Components/SuperAdminPendingReminder.vue";
+import AdminRequestDecisions from "@/Components/AdminRequestDecisions.vue";
 import HomeArrival from "@/Components/HomeArrival.vue";
 import ImmersiveHint from "@/Components/ImmersiveHint.vue";
 import CustomCursor from "@/Components/CustomCursor.vue";
@@ -16,6 +17,7 @@ export default {
         Horizontal,
         TwoColumns,
         SuperAdminPendingReminder,
+        AdminRequestDecisions,
         HomeArrival,
         ImmersiveHint,
         CustomCursor,
@@ -110,9 +112,10 @@ export default {
         -->
 
         <SuperAdminPendingReminder
-            v-if="isSuperAdmin"
+            v-if="isSuperAdmin && $page.component !== 'dashboards/ecommerce/index'"
         />
         <HomeArrival />
+        <AdminRequestDecisions v-if="!isSuperAdmin && $page.props.auth?.user?.roles?.includes('Admin')" :key="$page.props.auth.user.id" :user-id="$page.props.auth.user.id" />
         <ImmersiveHint />
         <CustomCursor />
     </div>

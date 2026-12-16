@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 class CompanyRequest extends Model
 {
@@ -28,12 +29,15 @@ class CompanyRequest extends Model
         'validated_at',
         'notes',
         'course_id',
+        'timezone',
+        'recertification',
     ];
 
     protected $casts = [
         'start_date' => 'date',
         'end_date' => 'date',
         'validated_at' => 'datetime',
+        'recertification' => 'boolean',
 
         'duree_validite_formation' => 'integer',
 
@@ -74,7 +78,7 @@ class CompanyRequest extends Model
             User::class,
             'company_request_user'
         )
-            ->withPivot('status')
+            ->withPivot('status', 'enrollment_id', 'access_approved_at')
             ->withTimestamps();
     }
 
@@ -89,6 +93,32 @@ class CompanyRequest extends Model
     public function course(): BelongsTo
     {
         return $this->belongsTo(Course::class);
+    }
+
+    public function opensAt(): ?Carbon
+    {
+        return $this->start_date
+            ? Carbon::parse($this->start_date->toDateString(), $this->timezone ?? config('app.timezone'))
+            : null;
+    }
+
+    public function cutoffAt(): ?Carbon
+    {
+        return $this->end_date
+            ? Carbon::parse($this->end_date->toDateString(), $this->timezone ?? config('app.timezone'))->addDay()
+            : null;
+    }
+
+    public function completionStatus(Enrollment $enrollment): ?string
+    {
+        $completed = $enrollment->certificationCompletedAt();
+
+        return match (true) {
+            $completed === null => null,
+            $this->opensAt() && $completed->lt($this->opensAt()) => 'Previously completed',
+            $this->cutoffAt() && $completed->gte($this->cutoffAt()) => 'Completed late',
+            default => 'Completed on time',
+        };
     }
 
     public function accreditations(): BelongsToMany

@@ -17,7 +17,7 @@ class BankController extends Controller
 {
     private function generateBankRef(): string
     {
-        $nextNumber = Bank::withTrashed()->count() + 1;
+        $nextNumber = Bank::withTrashed()->whereHas('course')->count() + 1;
 
         do {
             $ref = 'BANK-' . str_pad($nextNumber, 5, '0', STR_PAD_LEFT);
@@ -96,6 +96,7 @@ class BankController extends Controller
     public function index()
     {
         $banks = Bank::with(['course.category'])
+            ->whereHas('course')
             ->withCount('questions')
             ->latest()
             ->get()
@@ -117,7 +118,7 @@ class BankController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'course_id' => ['required', 'exists:courses,id'],
+            'course_id' => ['required', Rule::exists('courses', 'id')->whereNull('source_course_id')],
             'ref' => [
                 'nullable',
                 'string',
@@ -152,7 +153,7 @@ class BankController extends Controller
     public function update(Request $request, Bank $bank)
     {
         $validated = $request->validate([
-            'course_id' => ['required', 'exists:courses,id'],
+            'course_id' => ['required', Rule::exists('courses', 'id')->whereNull('source_course_id')],
             'ref' => [
                 'nullable',
                 'string',
@@ -166,12 +167,19 @@ class BankController extends Controller
         ]);
 
         try {
-            $bank->update([
-                'course_id' => $validated['course_id'],
-                'ref' => $validated['ref'] ?: $bank->ref,
-                'title' => $validated['title'],
-                'description' => $validated['description'] ?? null,
-            ]);
+            DB::transaction(function () use ($bank, $validated) {
+                $bank = Bank::query()->lockForUpdate()->findOrFail($bank->id);
+                if ((int) $bank->course_id !== (int) $validated['course_id']) {
+                    $bank->questions()->whereNotNull('plan_detail_id')->update(['plan_detail_id' => null]);
+                }
+
+                $bank->update([
+                    'course_id' => $validated['course_id'],
+                    'ref' => $validated['ref'] ?: $bank->ref,
+                    'title' => $validated['title'],
+                    'description' => $validated['description'] ?? null,
+                ]);
+            });
 
             return redirect()
                 ->route('banks.index')

@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { useForm } from '@inertiajs/vue3'
 import Swal from 'sweetalert2'
 
+import AccountImportModal from '@/Components/AccountImportModal.vue'
 import UserModal from './UserModal.vue'
 import Lottie from '@/Components/widgets/lottie.vue'
 import animationData from '@/Components/widgets/msoeawqm.json'
@@ -33,9 +34,15 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  importedUserCount: Number,
 })
 
 const modalRef = ref(null)
+const importOpen = ref(false)
+const canImport = computed(() =>
+  (hasPermission('create user') || hasPermission('import user')) &&
+  (props.authUser.role === 'Super-admin' || props.companies.length > 0)
+)
 const deleteModal = ref(false)
 const selectedData = ref(null)
 
@@ -424,22 +431,24 @@ const handleDeleteData = () => {
                 <i class="ri-search-line search-icon"></i>
               </div>
 
-              <BButton
-                v-if="hasPermission('create user')"
-                type="button"
-                variant="primary"
-                class="add-user-btn"
-                @click="toggleModal"
-              >
-                <i class="ri-add-line me-1"></i>
-                {{ $t('ui-add-user') }}
-              </BButton>
+              <div v-if="canImport || hasPermission('create user')" class="user-actions d-flex flex-wrap gap-2">
+                <BButton v-if="canImport" type="button" variant="light" class="add-user-btn" @click="importOpen = true">
+                  {{ $t('ui-import-users') }}
+                </BButton>
+                <BButton v-if="hasPermission('create user')" type="button" variant="primary" class="add-user-btn" @click="toggleModal">
+                  <i class="ri-add-line me-1" aria-hidden="true"></i>
+                  {{ $t('ui-add-user') }}
+                </BButton>
+              </div>
             </div>
           </BCol>
         </BRow>
       </BCardHeader>
 
       <BCardBody>
+        <p v-if="importedUserCount" class="alert alert-success" role="status">
+          {{ $t('ui-users-imported', importedUserCount) }}
+        </p>
         <div class="table-wrapper d-none d-xl-block">
           <div class="table-responsive">
             <table class="table table-hover align-middle mb-0 user-table">
@@ -902,6 +911,14 @@ const handleDeleteData = () => {
     :auth-user="authUser"
   />
 
+  <AccountImportModal
+    v-if="canImport"
+    v-model="importOpen"
+    :roles="roles"
+    :companies="companies"
+    :auth-user="authUser"
+  />
+
   <BModal
     v-model="deleteModal"
     modal-class="zoomIn"
@@ -978,6 +995,7 @@ const handleDeleteData = () => {
 
 .header-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 12px;
@@ -985,7 +1003,7 @@ const handleDeleteData = () => {
 
 .filter-box {
   position: relative;
-  width: 240px;
+  flex: 1 1 11rem;
 }
 
 .filter-box .form-select {
@@ -1005,16 +1023,17 @@ const handleDeleteData = () => {
 }
 
 .user-search {
-  width: 280px;
+  flex: 1 1 12rem;
 }
 
-.user-search .form-control,
-.add-user-btn {
+.user-search .form-control {
   height: 42px;
   border-radius: 12px;
 }
 
 .add-user-btn {
+  min-height: 44px;
+  border-radius: 12px;
   white-space: nowrap;
   padding-inline: 18px;
 }
@@ -1301,13 +1320,6 @@ const handleDeleteData = () => {
   .header-actions {
     justify-content: flex-start;
   }
-
-  .filter-box,
-  .user-search {
-    flex: 1;
-    width: auto;
-    min-width: 220px;
-  }
 }
 
 @media (max-width: 991.98px) {
@@ -1333,10 +1345,13 @@ const handleDeleteData = () => {
   }
 
   .filter-box,
-  .user-search,
-  .add-user-btn {
+  .user-search {
+    flex: auto;
     width: 100%;
-    min-width: 100%;
+  }
+
+  .user-actions > * {
+    flex: 1 0 auto;
   }
 
   .mobile-body {

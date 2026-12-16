@@ -1055,13 +1055,14 @@ const startExam = () => {
 
             <div class="certificate-list">
 
-              <a
+              <component
 
                 v-for="certificate in certificates"
 
                 :key="certificate.id"
 
-                :href="getCertificateDownloadUrl(certificate)"
+                :is="certificate.status === 'revoked' ? 'div' : 'a'"
+                :href="certificate.status === 'revoked' ? undefined : getCertificateDownloadUrl(certificate)"
 
                 class="certificate-item"
 
@@ -1085,7 +1086,7 @@ const startExam = () => {
 
                     <i class="ri-calendar-check-line"></i>
 
-                    {{ certificate.expired_at
+                    {{ certificate.status === 'revoked' ? 'Revoked' : certificate.expired_at
 
                       ? `${t('t-certificate-valid-until', { date: formatDate(certificate.expired_at) })}`
 
@@ -1107,9 +1108,9 @@ const startExam = () => {
 
                 </div>
 
-                <i class="ri-download-2-line certificate-item-download"></i>
+                <i v-if="certificate.status !== 'revoked'" class="ri-download-2-line certificate-item-download"></i>
 
-              </a>
+              </component>
 
             </div>
 

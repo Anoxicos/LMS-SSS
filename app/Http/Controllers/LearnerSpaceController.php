@@ -2,6 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CompanyTraining;
+use App\Services\PlanQuestions;
+use App\Services\TrainingCertificates;
+
 use App\Models\Enrollment;
 use App\Models\Certificate;
 use App\Models\Slide;
@@ -12,7 +16,6 @@ use Inertia\Inertia;
 use Vinkla\Hashids\Facades\Hashids;
 
 use App\Models\Exam;
-use App\Models\Question;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -34,6 +37,7 @@ class LearnerSpaceController extends Controller
         $enrollments = Enrollment::with([
                 'course.category',
                 'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
                 'scormTracking',
                 'exams' => function ($query) {
@@ -86,6 +90,7 @@ class LearnerSpaceController extends Controller
         $enrollments = Enrollment::with([
                 'course.category',
                 'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
                 'scormTracking',
                 'exams' => function ($query) {
@@ -117,6 +122,7 @@ class LearnerSpaceController extends Controller
         $enrollment = Enrollment::with([
                 'course.category',
                 'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
             ])
             ->where('id', $enrollmentId)
@@ -129,7 +135,7 @@ class LearnerSpaceController extends Controller
 
         $expiration = $this->getEnrollmentExpirationState($enrollment);
 
-        if ($expiration['is_expired']) {
+        if (!$enrollment->isCompanyEnrollment() && $expiration['is_expired']) {
             return redirect()
                 ->route(
                     'learner-space.course-finish',
@@ -267,7 +273,7 @@ class LearnerSpaceController extends Controller
 
         $slide->load('chapter.slides');
 
-        if (!$slide->chapter || (int) $slide->chapter->course_id !== (int) $enrollment->course_id) {
+        if (!$slide->chapter || (int) $slide->chapter->course_id !== $enrollment->delivery_course_id) {
             abort(403, 'This slide does not belong to this enrollment course.');
         }
 
@@ -388,14 +394,19 @@ class LearnerSpaceController extends Controller
             ? round(($completedCourseSlides / $totalCourseSlides) * 100, 2)
             : 0;
 
+        $qualified = $coursePercent >= 100 && $enrollment->course->assessment_type === 'none';
         $enrollment->update([
             'current_chapter_id' => $slide->chapter_id,
             'progress_percent' => $coursePercent,
-            'status' => $coursePercent >= 100 ? 'completed' : 'in_progress',
-            'completed_at' => $coursePercent >= 100
+            'status' => $qualified ? 'completed' : 'in_progress',
+            'completed_at' => $qualified
                 ? ($enrollment->completed_at ?? now())
                 : null,
         ]);
+
+        if ($qualified) {
+            app(TrainingCertificates::class)->issue($enrollment, $enrollment->completed_at);
+        }
     }
 
     private function canAccessSlide(Enrollment $enrollment, Slide $targetSlide): bool
@@ -453,6 +464,7 @@ class LearnerSpaceController extends Controller
         return [
             'course.category',
             'companyRequest.accreditations',
+                'trainingRequests',
             'course.chapters' => function ($query) {
                 $query->whereHas('slides', function ($slideQuery) {
                         $slideQuery->where('is_active', true);
@@ -580,12 +592,36 @@ class LearnerSpaceController extends Controller
     {
         $enrollment->loadMissing([
             'companyRequest.accreditations',
+                'trainingRequests',
             'individualRequestCourse.individualRequest',
         ]);
 
+        if ($enrollment->closed_at || $enrollment->trainingIsWithdrawn() || !$enrollment->is_approved) {
+            return [
+                'state' => 'ended',
+                'can_access_course' => false,
+                'can_start_exam' => false,
+                'blocked_reason' => __('Training access is closed.'),
+            ];
+        }
+
+        if ($enrollment->isCompanyEnrollment() || $enrollment->trainingRequests->isNotEmpty()) {
+            $access = $enrollment->companyTrainingAccess();
+            if ($access['open'] || !$enrollment->isIndividualEnrollment()) {
+                return [
+                    'state' => $access['open'] ? 'active' : ($access['upcoming'] ? 'upcoming' : 'ended'),
+                    'can_access_course' => $access['open'],
+                    'can_start_exam' => $access['open'],
+                    'blocked_reason' => $access['open'] ? null : ($access['upcoming']
+                        ? __('Training opens on :date.', ['date' => $access['upcoming']->toDateString()])
+                        : __('The training window is closed.')),
+                ];
+            }
+        }
+
         $expiration = $this->getEnrollmentExpirationState($enrollment);
 
-        if ($expiration['is_expired']) {
+        if (!$enrollment->isCompanyEnrollment() && $expiration['is_expired']) {
             return [
                 'state' => 'expired',
                 'can_access_course' => false,
@@ -649,60 +685,8 @@ class LearnerSpaceController extends Controller
             ];
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Company request training period
-        |--------------------------------------------------------------------------
-        */
-        $companyRequest = $enrollment->companyRequest;
-
-        if (!$companyRequest) {
-            return [
-                'state' => 'unrestricted',
-                'can_access_course' => true,
-                'can_start_exam' => true,
-                'blocked_reason' => null,
-            ];
-        }
-
-        $startDate = $companyRequest->start_date
-            ? Carbon::parse($companyRequest->start_date)->startOfDay()
-            : null;
-
-        $endDate = $companyRequest->end_date
-            ? Carbon::parse($companyRequest->end_date)->endOfDay()
-            : null;
-
-        $now = now();
-        $isUpcoming = $startDate && $now->lt($startDate);
-        $isEnded = $endDate && $now->gt($endDate);
-
-        if ($isUpcoming) {
-            return [
-                'state' => 'upcoming',
-                'can_access_course' => false,
-                'can_start_exam' => false,
-                'blocked_reason' => sprintf(
-                    'This training will be available from %s.',
-                    $startDate->format('d-m-Y')
-                ),
-            ];
-        }
-
-        if ($isEnded) {
-            return [
-                'state' => 'ended',
-                'can_access_course' => false,
-                'can_start_exam' => false,
-                'blocked_reason' => sprintf(
-                    'The training period ended on %s.',
-                    $endDate->format('d-m-Y')
-                ),
-            ];
-        }
-
         return [
-            'state' => 'active',
+            'state' => 'unrestricted',
             'can_access_course' => true,
             'can_start_exam' => true,
             'blocked_reason' => null,
@@ -713,6 +697,7 @@ class LearnerSpaceController extends Controller
     {
         $enrollment->loadMissing([
             'companyRequest.accreditations',
+                'trainingRequests',
             'individualRequestCourse.individualRequest',
         ]);
 
@@ -831,7 +816,7 @@ class LearnerSpaceController extends Controller
                 return $chapter->slides && $chapter->slides->count() > 0;
             })
             ->values()
-            ->map(function ($chapter) {
+            ->map(function ($chapter) use ($enrollment) {
                 return [
                     'id' => $chapter->id,
                     'title' => $chapter->title,
@@ -842,7 +827,7 @@ class LearnerSpaceController extends Controller
                         ->where('is_active', true)
                         ->sortBy('sort_order')
                         ->values()
-                        ->map(function ($slide) {
+                        ->map(function ($slide) use ($enrollment) {
                             return [
                                 'id' => $slide->id,
                                 'chapter_id' => $slide->chapter_id,
@@ -855,7 +840,7 @@ class LearnerSpaceController extends Controller
 
                                 'file_path' => $slide->file_path,
                                 'file_url' => $slide->file_path
-                                    ? asset('storage/' . $slide->file_path)
+                                    ? route('learner-space.assets.slide', [$enrollment->hashid, $slide->id, 'attachment'])
                                     : null,
                                 'file_name' => $slide->file_name,
                                 'file_type' => $slide->file_type,
@@ -896,7 +881,7 @@ class LearnerSpaceController extends Controller
                                 'voice_over_voice' => $slide->voice_over_voice,
                                 'voice_over_audio_path' => $slide->voice_over_audio_path,
                                 'voice_over_audio_url' => $slide->voice_over_audio_path
-                                    ? asset('storage/' . $slide->voice_over_audio_path)
+                                    ? route('learner-space.assets.slide', [$enrollment->hashid, $slide->id, 'audio'])
                                     : null,
                                 'voice_over_audio_name' => $slide->voice_over_audio_name,
                                 'voice_over_audio_type' => $slide->voice_over_audio_type ?? null,
@@ -1002,25 +987,14 @@ class LearnerSpaceController extends Controller
         return strtolower((string) ($course?->content_type ?? 'normal')) === 'scorm';
     }
 
-    private function getScormLaunchUrl($course): ?string
+    private function getScormLaunchUrl(Enrollment $enrollment): ?string
     {
-        if (!$course) {
+        $course = $enrollment->course;
+        if (!$course?->scorm_extract_path || !$course->scorm_entry_file) {
             return null;
         }
 
-        if (!empty($course->scorm_launch_url)) {
-            return $course->scorm_launch_url;
-        }
-
-        if (empty($course->scorm_extract_path) || empty($course->scorm_entry_file)) {
-            return null;
-        }
-
-        return asset(
-            'storage/' .
-            trim($course->scorm_extract_path, '/') . '/' .
-            ltrim($course->scorm_entry_file, '/')
-        );
+        return $course->scormLaunchUrl(route('learner-space.assets.scorm', [$enrollment->hashid, 'entry']));
     }
 
     private function formatScormEnrollmentForViewer(Enrollment $enrollment): array
@@ -1028,12 +1002,13 @@ class LearnerSpaceController extends Controller
         $enrollment->loadMissing([
             'course.category',
             'companyRequest.accreditations',
+                'trainingRequests',
             'scormTracking',
             'user:id,first_name,middle_name,last_name,email',
         ]);
 
         $course = $enrollment->course;
-        $launchUrl = $this->getScormLaunchUrl($course);
+        $launchUrl = $this->getScormLaunchUrl($enrollment);
         $tracking = $enrollment->scormTracking;
 
         /*
@@ -1049,10 +1024,7 @@ class LearnerSpaceController extends Controller
         */
         $effectiveProgress = $this->resolveEnrollmentProgressPercent($enrollment);
 
-        $courseCompleted = (
-            (bool) $tracking?->is_completed ||
-            $effectiveProgress >= 100
-        );
+        $courseCompleted = (bool) $tracking?->is_completed;
 
         /*
         |--------------------------------------------------------------------------
@@ -1092,8 +1064,11 @@ class LearnerSpaceController extends Controller
             'is_approved' => (bool) $enrollment->is_approved,
             'exam_access_mode' => 'after_completion',
             'course_completed' => $courseCompleted,
+            'assessment_type' => $course->assessment_type,
+            'certification_completed' => (bool) $enrollment->certificationCompletedAt(),
             'can_start_exam' => (
                 $courseCompleted &&
+                $course->assessment_type === 'final_exam' &&
                 (int) ($enrollment->attempts_rest ?? 0) > 0
             ),
             'force_scorm_restart' => $forceScormRestart,
@@ -1425,16 +1400,17 @@ class LearnerSpaceController extends Controller
 
         $courseCompleted = $hasPassedExam || (
             $isScorm
-                ? ((bool) $tracking?->is_completed || $effectiveProgress >= 100)
+                ? (bool) $tracking?->is_completed
                 : $effectiveProgress >= 100
         );
+        $certified = $hasPassedExam || (($course?->assessment_type ?? 'final_exam') !== 'final_exam' && $enrollment->completed_at);
 
         $displayStatus = (string) ($enrollment->status ?: 'not_started');
 
-        if ($expiration['is_expired']) {
+        if (!$enrollment->isCompanyEnrollment() && $expiration['is_expired']) {
             $displayStatus = 'expired';
         } elseif ($displayStatus !== 'expired') {
-            if ($courseCompleted) {
+            if ($certified) {
                 $displayStatus = 'completed';
             } elseif ($effectiveProgress > 0) {
                 $displayStatus = 'in_progress';
@@ -1446,6 +1422,7 @@ class LearnerSpaceController extends Controller
             'hashid' => $enrollment->hashid,
             'course_id' => $enrollment->course_id,
             'status' => $displayStatus,
+            'certification_completed' => $certified,
             'progress_percent' => $effectiveProgress,
             'scorm_progress_percent' => $isScorm
                 ? $effectiveProgress
@@ -1529,57 +1506,12 @@ class LearnerSpaceController extends Controller
     {
         $enrollment->loadMissing('course');
 
-        /*
-        |--------------------------------------------------------------------------
-        | SCORM completion
-        |--------------------------------------------------------------------------
-        |
-        | The final exam is available when the SCORM package explicitly reports
-        | completion or when its effective synchronized progress reaches 100%.
-        |
-        */
         if ($this->isScormCourse($enrollment->course)) {
             $enrollment->loadMissing('scormTracking');
 
             $tracking = $enrollment->scormTracking;
             $effectiveProgress = $this->resolveEnrollmentProgressPercent($enrollment);
-
-            $isCompleted = (bool) (
-                $tracking?->is_completed ||
-                $effectiveProgress >= 100
-            );
-
-            /*
-            |------------------------------------------------------------------
-            | Normalize the persisted completion flag
-            |------------------------------------------------------------------
-            |
-            | When a package reaches 100% but delays its explicit completed
-            | status, persist is_completed so every later access path uses the
-            | same state without requiring the learner to reload the course.
-            |
-            */
-            if (
-                $tracking &&
-                $isCompleted &&
-                !$tracking->is_completed
-            ) {
-                $tracking->forceFill([
-                    'is_completed' => true,
-                    'completed_at' => $tracking->completed_at ?: now(),
-                ])->save();
-
-                $enrollment->setRelation('scormTracking', $tracking);
-            }
-
-            if (
-                $isCompleted &&
-                (float) ($enrollment->progress_percent ?? 0) < 100
-            ) {
-                $enrollment->forceFill([
-                    'progress_percent' => 100,
-                ])->save();
-            }
+            $isCompleted = (bool) $tracking?->is_completed;
 
             return [
                 'total_slides' => 1,
@@ -1747,6 +1679,7 @@ class LearnerSpaceController extends Controller
                 'slideProgress',
                 'chapterProgress',
                 'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
                 'certificates.accreditation',
                 'exams' => function ($query) {
@@ -1806,21 +1739,9 @@ class LearnerSpaceController extends Controller
         | creates one certificate per selected accreditation.
         |
         */
-        $certificates = collect();
-
-        if ($hasPassedExam) {
-            /*
-             * Certificates are still generated even when learner diffusion is
-             * disabled because the company/admin may still need them.
-             * Only the learner-facing payload is hidden.
-             */
-            $generatedCertificates = $this->createCertificatesForPassedExam(
-                $passedExam
-            );
-
-            if ($canAccessCertificates) {
-                $certificates = $generatedCertificates;
-            }
+        $certificates = $canAccessCertificates ? $enrollment->certificates : collect();
+        if ($canAccessCertificates && $certificates->isEmpty() && ($completedAt = $enrollment->certificationCompletedAt())) {
+            $certificates = app(TrainingCertificates::class)->issue($enrollment, $completedAt);
         }
 
         $inProgressExam = $hasPassedExam
@@ -1850,6 +1771,8 @@ class LearnerSpaceController extends Controller
         */
         $canStartExam = (
             !$hasPassedExam &&
+            $course?->assessment_type === 'final_exam' &&
+            $trainingAccess['can_start_exam'] &&
             (
                 $hasInProgressExam ||
                 (
@@ -1947,6 +1870,8 @@ class LearnerSpaceController extends Controller
                             'hashid' => Hashids::encode($certificate->id),
                             'name' => $certificate->name,
                             'certificate_number' => $certificate->certificate_number,
+                            'status' => $certificate->status,
+                            'course_version' => $certificate->course_version,
                             'issuer_name' => $certificate->issuer_name,
                             'approval_reference' => $certificate->approval_reference,
                             'issued_at' => $certificate->issued_at,
@@ -2029,6 +1954,7 @@ class LearnerSpaceController extends Controller
                 'user',
                 'course.category',
                 'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
                 'certificates.accreditation',
                 'exams' => function ($query) {
@@ -2070,22 +1996,12 @@ class LearnerSpaceController extends Controller
 
         $passedExam = $enrollment->exams->first();
 
-        if (!$passedExam) {
-            abort(
-                403,
-                'No passed exam was found for this enrollment.'
-            );
+        $completedAt = $enrollment->certificationCompletedAt();
+        abort_unless($completedAt, 403, 'Training has not been certified.');
+        $linkedCertificates = $enrollment->certificates;
+        if ($linkedCertificates->isEmpty()) {
+            $linkedCertificates = app(TrainingCertificates::class)->issue($enrollment, $completedAt);
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Certificates linked to the passed exam
-        |--------------------------------------------------------------------------
-        */
-
-        $linkedCertificates = $this->createCertificatesForPassedExam(
-            $passedExam
-        );
 
         $certificateHashid = $request->query('certificate');
 
@@ -2124,6 +2040,8 @@ class LearnerSpaceController extends Controller
         | Main data
         |--------------------------------------------------------------------------
         */
+
+        abort_if($certificate->revoked_at, 403, 'This certificate has been revoked.');
 
         $learner = $enrollment->user;
         $course = $enrollment->course;
@@ -2393,6 +2311,7 @@ class LearnerSpaceController extends Controller
                 $enrollment = Enrollment::with([
                         'course.plan.details',
                         'companyRequest.accreditations',
+                'trainingRequests',
                 'individualRequestCourse.individualRequest',
                         'course.chapters' => function ($query) {
                             $query
@@ -2442,7 +2361,7 @@ class LearnerSpaceController extends Controller
                     ->latest()
                     ->first();
 
-                if ($existingExam) {
+                if ($existingExam && !CompanyTraining::expireAttempt($existingExam)) {
                     $this->ensureExamTiming($existingExam);
 
                     return $existingExam;
@@ -2456,6 +2375,7 @@ class LearnerSpaceController extends Controller
                     ]);
                 }
 
+                $enrollment->refresh();
                 if ((int) $enrollment->attempts_rest <= 0) {
                     throw ValidationException::withMessages([
                         'attempts_rest' => __('No exam attempts remaining.'),
@@ -2467,6 +2387,8 @@ class LearnerSpaceController extends Controller
                         'course' => __('Course not found.'),
                     ]);
                 }
+
+                abort_unless($enrollment->course->assessment_type === 'final_exam', 403);
 
                 $completion = $this->getEnrollmentCourseCompletionState($enrollment);
 
@@ -2517,6 +2439,7 @@ class LearnerSpaceController extends Controller
                         ((int) $enrollment->attempts_rest) - 1,
                     'time_limit_minutes' => $timeLimitMinutes,
                     'expires_at' => $expiresAt,
+                    'training_cutoff_at' => $enrollment->companyTrainingAccess($startedAt)['cutoff']?->utc(),
                     'is_final_exam' => true,
                     'attempt_number' => $attemptNumber,
                     'status' => 'in_progress',
@@ -2580,10 +2503,7 @@ class LearnerSpaceController extends Controller
         }
 
         $planDetails = $plan->details()
-            ->where(function ($query) {
-                $query->where('own_questions', '>', 0)
-                    ->orWhere('total_questions', '>', 0);
-            })
+            ->where('own_questions', '>', 0)
             ->orderBy('id')
             ->get();
 
@@ -2596,17 +2516,9 @@ class LearnerSpaceController extends Controller
         $selectedQuestions = collect();
 
         foreach ($planDetails as $detail) {
-            $neededQuestions = (int) ($detail->own_questions ?: $detail->total_questions);
+            $neededQuestions = $detail->own_questions;
 
-            if ($neededQuestions <= 0) {
-                continue;
-            }
-
-            $questions = Question::query()
-                ->whereHas('bank', function ($query) use ($course) {
-                    $query->where('course_id', $course->id);
-                })
-                ->where('name_chapter', $detail->name)
+            $questions = PlanQuestions::forSection($course, $detail)
                 ->whereNotIn('id', $selectedQuestions->pluck('id')->values())
                 ->inRandomOrder()
                 ->limit($neededQuestions)
@@ -2759,7 +2671,7 @@ class LearnerSpaceController extends Controller
                             return [
                                 'id' => $question->id,
                                 'question' => $question->question,
-                                'name_chapter' => $question->name_chapter,
+                                'name_chapter' => $question->planDetail?->name ?? $question->name_chapter,
                                 'response1' => $question->response1,
                                 'response2' => $question->response2,
                                 'response3' => $question->response3,
@@ -2776,6 +2688,7 @@ class LearnerSpaceController extends Controller
 
     public function submitExam(Request $request, $examHashid)
     {
+        $receivedAt = now();
         $user = auth()->user();
 
         $examId = $this->decodeHashid($examHashid);
@@ -2795,7 +2708,7 @@ class LearnerSpaceController extends Controller
             })
             ->findOrFail($examId);
 
-        if ($exam->status !== 'in_progress') {
+        if ($exam->status !== 'in_progress' || CompanyTraining::expireAttempt($exam, $receivedAt)) {
             return redirect()
                 ->route(
                     'learner-space.exam.show',
@@ -2828,13 +2741,16 @@ class LearnerSpaceController extends Controller
         $result = $this->finalizeExamAttempt(
             $exam,
             $answers,
-            $autoSubmitted
+            $autoSubmitted,
+            $receivedAt
         );
 
         $passed = $result['passed'];
         $remainingAttempts = $result['remaining_attempts'];
 
-        if ($autoSubmitted) {
+        if ($result['expired'] ?? false) {
+            $message = __('The training window closed before this exam was submitted.');
+        } elseif ($autoSubmitted) {
             $message = $passed
                 ? 'Time expired. The exam was submitted automatically and passed.'
                 : 'Time expired. The exam was submitted automatically.';
@@ -2863,6 +2779,7 @@ class LearnerSpaceController extends Controller
 
     public function saveExamAnswer(Request $request, $examHashid)
     {
+        $receivedAt = now();
         $user = auth()->user();
         $examId = $this->decodeHashid($examHashid);
 
@@ -2878,7 +2795,8 @@ class LearnerSpaceController extends Controller
         $result = DB::transaction(function () use (
             $user,
             $examId,
-            $validated
+            $validated,
+            $receivedAt
         ) {
             $exam = Exam::with([
                     'enrollment.course',
@@ -2890,7 +2808,7 @@ class LearnerSpaceController extends Controller
                 ->lockForUpdate()
                 ->findOrFail($examId);
 
-            if ($exam->status !== 'in_progress') {
+            if ($exam->status !== 'in_progress' || CompanyTraining::expireAttempt($exam, $receivedAt)) {
                 return [
                     'saved' => false,
                     'expired' => true,
@@ -2971,7 +2889,7 @@ class LearnerSpaceController extends Controller
                         ]);
                 },
                 'questions' => function ($query) {
-                    $query->orderBy('question_exam.id');
+                    $query->with('planDetail:id,name')->orderBy('question_exam.id');
                 },
             ])
             ->whereHas('enrollment', function ($query) use ($userId) {
@@ -3068,7 +2986,7 @@ class LearnerSpaceController extends Controller
 
     private function autoSubmitExamWhenExpired(Exam $exam): void
     {
-        if ($exam->status !== 'in_progress') {
+        if ($exam->status !== 'in_progress' || CompanyTraining::expireAttempt($exam)) {
             return;
         }
 
@@ -3111,12 +3029,15 @@ class LearnerSpaceController extends Controller
     private function finalizeExamAttempt(
         Exam $exam,
         array $answers,
-        bool $autoSubmitted
+        bool $autoSubmitted,
+        ?Carbon $receivedAt = null
     ): array {
+        $receivedAt ??= now();
         $result = DB::transaction(function () use (
             $exam,
             $answers,
-            $autoSubmitted
+            $autoSubmitted,
+            $receivedAt
         ) {
             $lockedExam = Exam::with([
                     'enrollment.course',
@@ -3134,8 +3055,9 @@ class LearnerSpaceController extends Controller
             | exam that has already been submitted.
             |
             */
-            if ($lockedExam->status !== 'in_progress') {
+            if ($lockedExam->status !== 'in_progress' || CompanyTraining::expireAttempt($lockedExam, $receivedAt)) {
                 return [
+                    'expired' => $lockedExam->status === Exam::STATUS_EXPIRED,
                     'passed' => (bool) $lockedExam->passed,
                     'remaining_attempts' => (int) (
                         $lockedExam->enrollment->attempts_rest ?? 0
@@ -3194,7 +3116,7 @@ class LearnerSpaceController extends Controller
                 : 0;
 
             $passed = $score >= (float) $lockedExam->pass_score;
-            $submittedAt = now();
+            $submittedAt = $receivedAt;
 
             $startedAt = $lockedExam->started_at
                 ? Carbon::parse($lockedExam->started_at)
@@ -3241,10 +3163,7 @@ class LearnerSpaceController extends Controller
 
                 $lockedExam->enrollment->update([
                     'status' => 'completed',
-                    'completed_at' => (
-                        $lockedExam->enrollment->completed_at ??
-                        $submittedAt
-                    ),
+                    'completed_at' => $submittedAt,
                     'expired_at' => $expirationDate,
                     'progress_percent' => 100,
                 ]);
@@ -3311,107 +3230,10 @@ class LearnerSpaceController extends Controller
 
     private function createCertificatesForPassedExam(Exam $exam): Collection
     {
-        $exam->loadMissing([
-            'enrollment.user',
-            'enrollment.course',
-            'enrollment.companyRequest.accreditations',
-            'enrollment.certificates.accreditation',
-        ]);
+        abort_unless($exam->isPassed(), 403);
 
-        if (!(bool) $exam->passed && $exam->status !== 'passed') {
-            throw ValidationException::withMessages([
-                'certificate' => __('Certificates can be created only for a passed exam.'),
-            ]);
-        }
-
-        $enrollment = $exam->enrollment;
-
-        if (!$enrollment) {
-            throw ValidationException::withMessages([
-                'certificate' => __('Enrollment not found for this exam.'),
-            ]);
-        }
-
-        $companyRequest = $enrollment->companyRequest;
-
-        /*
-        |--------------------------------------------------------------------------
-        | The company request is the source of truth
-        |--------------------------------------------------------------------------
-        |
-        | No generic certificate is generated. Each certificate must correspond
-        | to an accreditation explicitly selected on this training request.
-        |
-        */
-        if (!$companyRequest || $companyRequest->accreditations->isEmpty()) {
-            return collect();
-        }
-
-        $issuedAt = Carbon::parse(
-            $exam->submitted_at
-                ?? $exam->completed_at
-                ?? $enrollment->completed_at
-                ?? now()
-        );
-
-        $courseTitle = $enrollment->course?->title ?? 'Training Course';
-        $linkedAccreditations = $companyRequest->accreditations
-            ->unique('id')
-            ->values();
-
-        foreach ($linkedAccreditations as $accreditation) {
-            $normalizedCode = strtoupper(
-                preg_replace(
-                    '/[^A-Za-z0-9]/',
-                    '',
-                    (string) ($accreditation->code ?: $accreditation->name)
-                )
-            );
-
-            $certificate = Certificate::withTrashed()->firstOrNew([
-                'enrollment_id' => $enrollment->id,
-                'accreditation_id' => $accreditation->id,
-            ]);
-
-            if ($certificate->trashed()) {
-                $certificate->restore();
-            }
-
-            $certificateNumber = $certificate->certificate_number
-                ?: sprintf(
-                    'CERT-%s-%s-%06d',
-                    $normalizedCode ?: 'APPROVAL',
-                    $issuedAt->format('Y'),
-                    $enrollment->id
-                );
-
-            $certificate->fill([
-                'name' => sprintf(
-                    '%s Certificate of Completion - %s',
-                    $accreditation->name,
-                    $courseTitle
-                ),
-                'issuer_name' => $accreditation->organization_name,
-                'approval_reference' => $accreditation->approval_reference,
-                'certificate_number' => $certificateNumber,
-                'issued_at' => $issuedAt,
-            ]);
-
-            $certificate->save();
-        }
-
-        $linkedAccreditationIds = $linkedAccreditations
-            ->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->values();
-
-        return Certificate::with('accreditation')
-            ->where('enrollment_id', $enrollment->id)
-            ->whereIn('accreditation_id', $linkedAccreditationIds)
-            ->orderBy('accreditation_id')
-            ->get();
+        return app(TrainingCertificates::class)->issue($exam->enrollment, $exam->submitted_at ?? now());
     }
-
 
     /**
      * Send the generated certificates to the learner and, when available,

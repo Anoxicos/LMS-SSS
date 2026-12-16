@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
             </Link>
         </li>
 
-        <li class="nav-item"  v-if="hasPermission('read user')">
+        <li class="nav-item" v-if="hasPermission('read user') || hasPermission('import user')">
             <Link class="nav-link menu-link" :href="route('users.index')" data-key="users">
             <i class="ri-team-line"></i>
             <span>{{ $t('t-users') }}</span>
@@ -269,18 +269,6 @@ onBeforeUnmount(() => {
             </Link>
         </li>
 
-        <li class="nav-item" v-if="hasPermission('read course')">
-          <Link
-            class="nav-link menu-link"
-            :href="route('courses.index')"
-            data-key="courses"
-          >
-            <i class="ri-book-open-line"></i>
-            <span>{{ $t('t-courses') }}</span>
-          </Link>
-        </li>
-
-          
         <li class="nav-item" v-if="hasPermission('read course')">
           <Link
             class="nav-link menu-link"

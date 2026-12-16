@@ -31,6 +31,11 @@ class Question extends Model
         return $this->belongsTo(Bank::class);
     }
 
+    public function planDetail()
+    {
+        return $this->belongsTo(PlanDetail::class);
+    }
+
     public function exams()
     {
         return $this->belongsToMany(Exam::class, 'question_exam')

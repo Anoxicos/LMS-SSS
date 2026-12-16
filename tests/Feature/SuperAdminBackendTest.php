@@ -14,7 +14,7 @@ beforeEach(function () {
 
 test('a superadmin can upload, configure, replace, and delete a SCORM course', function () {
     $this->actingAs(User::factory()->create()->assignRole('Super-admin'));
-    $disk = Storage::fake('public');
+    $disk = Storage::fake('local');
     $category = Category::create(['name' => 'Safety', 'is_active' => true]);
     $courseData = [
         'category_id' => $category->id,

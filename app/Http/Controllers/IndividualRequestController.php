@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CourseVersion;
+
 use App\Models\Enrollment;
 use App\Models\IndividualRequest;
 use App\Models\IndividualRequestCourse;
@@ -289,7 +291,7 @@ class IndividualRequestController extends Controller
 
         return Storage::disk('local')->download(
             $passportPath,
-            'passport-'
+            'identity-document-'
                 . $individualRequest->reference
                 . ($extension ? ".{$extension}" : '')
         );
@@ -301,23 +303,23 @@ class IndividualRequestController extends Controller
     ): Enrollment {
         $item->loadMissing(['course', 'individualRequest']);
 
-        if (!$item->course) {
+        $course = $item->course()->lockForUpdate()->first();
+        if (!$course?->is_published || $course->withdrawn_at) {
             throw ValidationException::withMessages([
-                'course' => 'The approved course no longer exists.',
+                'course' => 'The course is unavailable for approval.',
             ]);
         }
 
+        User::query()->whereKey($learner->id)->lockForUpdate()->firstOrFail();
         $existingEnrollment = Enrollment::query()
             ->where('user_id', $learner->id)
             ->where('course_id', $item->course_id)
             ->where('is_approved', true)
-            ->where(function ($query) {
-                $query
-                    ->whereNull('expired_at')
-                    ->orWhere('expired_at', '>', now());
-            })
+            ->whereNull('closed_at')
             ->lockForUpdate()
-            ->first();
+            ->get()
+            ->first(fn (Enrollment $record) => !$record->certificationCompletedAt()
+                || !$record->expired_at || $record->expired_at->isFuture());
 
         if ($existingEnrollment) {
             throw ValidationException::withMessages([
@@ -328,13 +330,11 @@ class IndividualRequestController extends Controller
             ]);
         }
 
-        $isScorm = strtolower(
-            (string) ($item->course->content_type ?? 'normal')
-        ) === 'scorm';
+        $version = app(CourseVersion::class)->capture($course);
 
-        $firstChapterId = $isScorm
+        $firstChapterId = $version->isScorm()
             ? null
-            : $item->course
+            : $version
                 ->chapters()
                 ->whereHas('slides', function ($query) {
                     $query->where('is_active', true);
@@ -345,6 +345,7 @@ class IndividualRequestController extends Controller
         return Enrollment::create([
             'user_id' => $learner->id,
             'course_id' => $item->course_id,
+            'delivery_course_id' => $version->id,
             'company_id' => null,
             'company_request_id' => null,
             'individual_request_course_id' => $item->id,

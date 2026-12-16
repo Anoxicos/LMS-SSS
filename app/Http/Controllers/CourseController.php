@@ -2,6 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CompanyTraining;
+use App\Services\CourseVersion;
+use App\Services\PlanQuestions;
+
 use App\Models\Category;
 use App\Models\Chapter;
 use App\Models\Course;
@@ -60,6 +64,7 @@ class CourseController extends Controller
                     'price' => $course->price,
                     'currency' => $course->currency,
                     'is_published' => (bool) $course->is_published,
+                'withdrawn_at' => $course->withdrawn_at,
 
                     'image' => $course->image,
                     'image_url' => $course->image ? asset('storage/' . $course->image) : null,
@@ -255,6 +260,7 @@ class CourseController extends Controller
 
         return inertia('Courses/Edit', [
             'step' => (int) $request->query('step', 1),
+            'bankQuestions' => fn () => PlanQuestions::options($course),
 
             'categories' => Category::where('is_active', true)
                 ->select('id', 'name')
@@ -290,6 +296,7 @@ class CourseController extends Controller
                 'price' => $course->price,
                 'currency' => $course->currency,
                 'is_published' => (bool) $course->is_published,
+                'withdrawn_at' => $course->withdrawn_at,
 
                 'image' => $course->image,
                 'image_url' => $course->image
@@ -333,6 +340,7 @@ class CourseController extends Controller
 
                                         'file' => null,
                                         'file_path' => $slide->file_path,
+                                        'file_url' => $slide->file_path ? route('training-preview.slide', [$slide->id, 'attachment']) : null,
                                         'file_name' => $slide->file_name,
                                         'file_type' => $slide->file_type,
                                         'file_size' => $slide->file_size,
@@ -350,7 +358,7 @@ class CourseController extends Controller
                                         'voice_over_audio_path' => $slide->voice_over_audio_path,
 
                                         'voice_over_audio_url' => $slide->voice_over_audio_path
-                                            ? asset('storage/' . $slide->voice_over_audio_path)
+                                            ? route('training-preview.slide', [$slide->id, 'audio'])
                                             : null,
 
                                         'voice_over_audio_name' => $slide->voice_over_audio_name,
@@ -398,13 +406,37 @@ class CourseController extends Controller
         ]);
     }
 
+    public function withdraw(Request $request, string $hashid)
+    {
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:2000']]);
+
+        DB::transaction(function () use ($hashid, $validated) {
+            $course = Course::query()->lockForUpdate()->findOrFail(Hashids::decode($hashid)[0] ?? null);
+            if (!$course->withdrawn_at) {
+                $course->forceFill([
+                    'is_published' => false,
+                    'withdrawn_at' => now(),
+                    'withdrawal_reason' => $validated['reason'],
+                ])->save();
+                CompanyTraining::record($course, 'course_withdrawn', $validated['reason']);
+            }
+        }, 3);
+
+        return back()->with('success', __('Course withdrawn.'));
+    }
+
     public function destroy(Request $request, $hashid)
     {
         try {
             DB::beginTransaction();
 
             $id = Hashids::decode($hashid)[0] ?? abort(404);
-            $course = Course::findOrFail($id);
+            $course = Course::query()->lockForUpdate()->findOrFail($id);
+            if ($course->enrollments()->exists()) {
+                DB::rollBack();
+
+                return back()->withErrors(['error' => __('Unpublish or withdraw courses with enrollment history.')]);
+            }
             $course->delete();
 
             DB::commit();
@@ -477,6 +509,10 @@ class CourseController extends Controller
         try {
             DB::beginTransaction();
 
+            $course = Course::query()->lockForUpdate()->findOrFail($course->id);
+            $imagePath = $course->image;
+            $syllabusPath = $course->syllabus;
+
             if ($request->boolean('remove_image') && $course->image) {
                 $oldImagePath = $course->image;
                 $imagePath = null;
@@ -519,7 +555,7 @@ class CourseController extends Controller
                 'language' => $validated['language'] ?? 'English',
                 'price' => $validated['price'] ?? 0,
                 'currency' => $validated['currency'] ?? 'MAD',
-                'is_published' => $request->boolean('is_published'),
+                'is_published' => !$course->withdrawn_at && $request->boolean('is_published'),
                 'image' => $imagePath,
 
                 'support_voice_over' => $supportVoiceOver,
@@ -544,6 +580,7 @@ class CourseController extends Controller
             if (
                 $oldImagePath &&
                 $oldImagePath !== $imagePath &&
+                !CourseVersion::usesCourseAsset('image', $oldImagePath) &&
                 Storage::disk('public')->exists($oldImagePath)
             ) {
                 Storage::disk('public')->delete($oldImagePath);
@@ -552,6 +589,7 @@ class CourseController extends Controller
             if (
                 $oldSyllabusPath &&
                 $oldSyllabusPath !== $syllabusPath &&
+                !CourseVersion::usesCourseAsset('syllabus', $oldSyllabusPath) &&
                 Storage::disk('public')->exists($oldSyllabusPath)
             ) {
                 Storage::disk('public')->delete($oldSyllabusPath);
@@ -716,7 +754,7 @@ class CourseController extends Controller
             $fileName = $file->getClientOriginalName();
             $fileType = $file->getClientOriginalExtension();
             $fileSize = $file->getSize();
-            $filePath = $file->store('courses/slides', 'public');
+            $filePath = $file->store('courses/slides', 'local');
         }
 
         return [
@@ -891,8 +929,9 @@ class CourseController extends Controller
 
             if (
                 $slide->voice_over_audio_path &&
-                Storage::disk('public')->exists($slide->voice_over_audio_path)
+                !CourseVersion::usesSlideAsset('voice_over_audio_path', $slide->voice_over_audio_path)
             ) {
+                Storage::disk('local')->delete($slide->voice_over_audio_path);
                 Storage::disk('public')->delete($slide->voice_over_audio_path);
             }
 
@@ -911,7 +950,7 @@ class CourseController extends Controller
             $fileName = 'voice-over-' . $slide->id . '-' . Str::uuid() . '.' . $extension;
             $path = 'slides/voice-overs/' . $fileName;
 
-            Storage::disk('public')->put($path, $binary);
+            Storage::disk('local')->put($path, $binary);
 
             $slide->update([
                 'voice_over_enabled' => true,
@@ -919,7 +958,7 @@ class CourseController extends Controller
                 'voice_over_audio_path' => $path,
                 'voice_over_audio_name' => $fileName,
                 'voice_over_audio_type' => $mime,
-                'voice_over_audio_size' => Storage::disk('public')->size($path),
+                'voice_over_audio_size' => Storage::disk('local')->size($path),
             ]);
 
             return redirect()
@@ -947,8 +986,9 @@ class CourseController extends Controller
         try {
             if (
                 $slide->voice_over_audio_path &&
-                Storage::disk('public')->exists($slide->voice_over_audio_path)
+                !CourseVersion::usesSlideAsset('voice_over_audio_path', $slide->voice_over_audio_path)
             ) {
+                Storage::disk('local')->delete($slide->voice_over_audio_path);
                 Storage::disk('public')->delete($slide->voice_over_audio_path);
             }
 
@@ -986,8 +1026,9 @@ class CourseController extends Controller
 
             if (
                 $slide->voice_over_audio_path &&
-                Storage::disk('public')->exists($slide->voice_over_audio_path)
+                !CourseVersion::usesSlideAsset('voice_over_audio_path', $slide->voice_over_audio_path)
             ) {
+                Storage::disk('local')->delete($slide->voice_over_audio_path);
                 Storage::disk('public')->delete($slide->voice_over_audio_path);
             }
 
@@ -1038,6 +1079,7 @@ class CourseController extends Controller
                     'id' => $detail->id,
                     'name' => $detail->name,
                     'own_questions' => $detail->own_questions ?? 0,
+                    'uses_assigned_questions' => (bool) $detail->uses_assigned_questions,
                     'total_questions' => $detail->total_questions ?? 0,
                     'parent_id' => $detail->parent_id,
                     'children' => $this->buildPlanDetailsTree($details, $detail->id),
@@ -1110,37 +1152,16 @@ class CourseController extends Controller
             'parent_id' => ['nullable', 'exists:plan_details,id'],
             'name' => ['required', 'string', 'max:255'],
             'own_questions' => ['nullable', 'integer', 'min:0'],
+            'question_ids' => ['sometimes', 'array'],
+            'question_ids.*' => ['required', 'integer', 'distinct'],
         ]);
 
-        $plan = $course->plan;
+        DB::transaction(function () use ($course, $validated) {
+            Course::query()->lockForUpdate()->findOrFail($course->id);
+            $plan = $course->plan()->firstOrCreate([], ['name' => $course->title . ' Plan', 'is_active' => true]);
 
-        if (!$plan) {
-            $plan = Plan::create([
-                'course_id' => $course->id,
-                'name' => $course->title . ' Plan',
-                'is_active' => true,
-            ]);
-        }
-
-        if (!empty($validated['parent_id'])) {
-            $parent = PlanDetail::where('id', $validated['parent_id'])
-                ->where('plan_id', $plan->id)
-                ->firstOrFail();
-
-            $parentId = $parent->id;
-        } else {
-            $parentId = null;
-        }
-
-        PlanDetail::create([
-            'plan_id' => $plan->id,
-            'name' => $validated['name'],
-            'parent_id' => $parentId,
-            'own_questions' => $validated['own_questions'] ?? 0,
-            'total_questions' => $validated['own_questions'] ?? 0,
-        ]);
-
-        $this->updatePlanTotals($plan);
+            PlanQuestions::saveSection($course, $plan, $validated);
+        });
 
         return redirect()
             ->route('courses.edit', ['course' => $course->hashid, 'step' => 4])
@@ -1156,14 +1177,11 @@ class CourseController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'own_questions' => ['nullable', 'integer', 'min:0'],
+            'question_ids' => ['sometimes', 'array'],
+            'question_ids.*' => ['required', 'integer', 'distinct'],
         ]);
 
-        $detail->update([
-            'name' => $validated['name'],
-            'own_questions' => $validated['own_questions'] ?? 0,
-        ]);
-
-        $this->updatePlanTotals($plan);
+        PlanQuestions::saveSection($course, $plan, $validated, $detail->id);
 
         return redirect()
             ->route('courses.edit', ['course' => $course->hashid, 'step' => 4])
@@ -1176,40 +1194,11 @@ class CourseController extends Controller
 
         abort_if(!$plan || $detail->plan_id !== $plan->id, 404);
 
-        $detail->delete();
-
-        $this->updatePlanTotals($plan);
+        PlanQuestions::deleteSection($plan, $detail->id);
 
         return redirect()
             ->route('courses.edit', ['course' => $course->hashid, 'step' => 4])
             ->with('success', __('Plan detail has been deleted successfully.'));
-    }
-
-    private function updatePlanTotals(Plan $plan): void
-    {
-        $details = $plan->details()->get();
-
-        $calculate = function ($parentId = null) use (&$calculate, $details) {
-            $items = $details->where('parent_id', $parentId);
-
-            $sum = 0;
-
-            foreach ($items as $item) {
-                $childrenTotal = $calculate($item->id);
-
-                $total = (int) $item->own_questions + (int) $childrenTotal;
-
-                $item->update([
-                    'total_questions' => $total,
-                ]);
-
-                $sum += $total;
-            }
-
-            return $sum;
-        };
-
-        $calculate(null);
     }
 
     // show
@@ -1279,6 +1268,7 @@ class CourseController extends Controller
                 'price' => $course->price,
                 'currency' => $course->currency,
                 'is_published' => (bool) $course->is_published,
+                'withdrawn_at' => $course->withdrawn_at,
 
                 // Voice over
                 'support_voice_over' => (bool) $course->support_voice_over,
@@ -1311,7 +1301,7 @@ class CourseController extends Controller
 
                                         'file_path' => $slide->file_path,
                                         'file_url' => $slide->file_path
-                                            ? asset('storage/' . $slide->file_path)
+                                            ? route('training-preview.slide', [$slide->id, 'attachment'])
                                             : null,
                                         'file_name' => $slide->file_name,
                                         'file_type' => $slide->file_type,
@@ -1345,7 +1335,7 @@ class CourseController extends Controller
                                         'voice_over_text' => $slide->voice_over_text,
                                         'voice_over_audio_path' => $slide->voice_over_audio_path,
                                         'voice_over_audio_url' => $slide->voice_over_audio_path
-                                            ? asset('storage/' . $slide->voice_over_audio_path)
+                                            ? route('training-preview.slide', [$slide->id, 'audio'])
                                             : null,
                                         'voice_over_audio_name' => $slide->voice_over_audio_name,
                                         'voice_over_audio_type' => $slide->voice_over_audio_type,
@@ -1755,7 +1745,7 @@ class CourseController extends Controller
 
         $file = $request->file('file');
 
-        $path = $file->store('slides/files', 'public');
+        $path = $file->store('slides/files', 'local');
 
         return [
             'file_path' => $path,
@@ -1767,7 +1757,8 @@ class CourseController extends Controller
 
     private function deleteSlideFile(Slide $slide): void
     {
-        if ($slide->file_path && Storage::disk('public')->exists($slide->file_path)) {
+        if ($slide->file_path && !CourseVersion::usesSlideAsset('file_path', $slide->file_path)) {
+            Storage::disk('local')->delete($slide->file_path);
             Storage::disk('public')->delete($slide->file_path);
         }
     }

@@ -139,7 +139,7 @@ const submit = () => {
         </section>
 
         <section class="profile-upload" aria-labelledby="passport-file-label">
-          <h2><label id="passport-file-label" for="passport_file">{{ $t('t-passport-document') }}</label></h2>
+          <h2><label id="passport-file-label" for="passport_file">{{ $t('t-passport-document') }} {{ $t('ui-optional') }}</label></h2>
           <p v-if="learner.has_passport_file" class="passport-replacement">
             {{ $t('t-passport-replacement-hint') }}
           </p>
@@ -158,7 +158,6 @@ const submit = () => {
               name="passport_file"
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
-              :required="!learner.has_passport_file"
               :disabled="form.processing"
               :aria-invalid="Boolean(passportUploadError || form.errors.passport_file)"
               :aria-describedby="passportUploadError || form.errors.passport_file ? 'passport-format passport-error' : 'passport-format'"

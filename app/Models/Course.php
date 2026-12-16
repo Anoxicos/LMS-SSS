@@ -47,6 +47,7 @@ class Course extends Model
         'scorm_version',
         'scorm_identifier',
         'scorm_title',
+        'assessment_type',
 
        
     ];
@@ -59,7 +60,10 @@ class Course extends Model
         
         'duration_hours' => 'decimal:2',
         'passing_score' => 'decimal:2',
+        'version_mapping' => 'array',
     ];
+
+    protected $hidden = ['version_mapping'];
 
    
 
@@ -70,6 +74,11 @@ class Course extends Model
         'voice_over_auto_play_label',
         'scorm_launch_url'
     ];
+
+    protected static function booted(): void
+    {
+        static::addGlobalScope('catalog_course', fn ($query) => $query->whereNull('courses.source_course_id'));
+    }
 
     /*
     |--------------------------------------------------------------------------
@@ -200,7 +209,12 @@ class Course extends Model
             return null;
         }
 
-        return asset('storage/' . $this->scorm_extract_path . '/' . $this->scorm_entry_file);
+        return $this->scormLaunchUrl(route('training-preview.scorm', [$this->hashid, 'entry']));
+    }
+
+    public function scormLaunchUrl(string $baseUrl): string
+    {
+        return substr($baseUrl, 0, strrpos($baseUrl, '/') + 1) . ltrim($this->scorm_entry_file, '/');
     }
 
     public function isNormal()

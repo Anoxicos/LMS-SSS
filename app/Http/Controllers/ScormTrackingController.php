@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Enrollment;
 use App\Models\ScormTracking;
+use App\Services\TrainingCertificates;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +15,7 @@ class ScormTrackingController extends Controller
         Request $request,
         string $enrollmentHashid
     ): JsonResponse {
+        $receivedAt = now();
         $validated = $request->validate([
             'version' => ['nullable', 'string', 'max:30'],
             'values' => ['required', 'array'],
@@ -31,7 +33,8 @@ class ScormTrackingController extends Controller
             $request,
             $validated,
             $enrollmentId,
-            $values
+            $values,
+            $receivedAt
         ) {
             $enrollment = Enrollment::with([
                     'course',
@@ -45,6 +48,8 @@ class ScormTrackingController extends Controller
             if (!$enrollment->course) {
                 abort(404, 'Course not found.');
             }
+
+            abort_unless($enrollment->hasTrainingAccess($receivedAt), 403);
 
             if (!$enrollment->course->isScorm()) {
                 abort(422, 'This enrollment is not a SCORM course.');
@@ -137,9 +142,7 @@ class ScormTrackingController extends Controller
             */
             $reportedCompleted = $this->resolveCompletion(
                 $lessonStatus,
-                $completionStatus,
-                $successStatus,
-                $progressMeasure
+                $completionStatus
             );
 
             // Completion is irreversible for the current enrollment.
@@ -236,14 +239,22 @@ class ScormTrackingController extends Controller
                     ? round($progressMeasure * 100, 2)
                     : $currentProgress);
 
-            if ($isCompleted) {
+            $qualified = $isCompleted && match ($enrollment->course->assessment_type) {
+                'none' => true,
+                'scorm' => strtolower($successStatus ?? '') === 'passed'
+                    || ($version === '1.2' && strtolower($lessonStatus ?? '') === 'passed'),
+                default => false,
+            };
+
+            if ($qualified) {
                 $enrollment->update([
                     'status' => 'completed',
                     'progress_percent' => 100,
-                    'completed_at' => $enrollment->completed_at ?? now(),
+                    'completed_at' => $enrollment->completed_at ?? $receivedAt,
                     'started_at' => $enrollment->started_at ?? now(),
                 ]);
-            } else {
+                app(TrainingCertificates::class)->issue($enrollment, $enrollment->completed_at);
+            } elseif (!$enrollment->certificationCompletedAt()) {
                 $enrollment->update([
                     'status' => 'in_progress',
                     'started_at' => $enrollment->started_at ?? now(),
@@ -258,6 +269,7 @@ class ScormTrackingController extends Controller
                 'saved' => true,
                 'detected_version' => $version,
                 'course_completed' => $isCompleted,
+                'certification_completed' => $qualified || (bool) $enrollment->certificationCompletedAt(),
                 'progress_percent' => $isCompleted
                     ? 100
                     : max($currentProgress, $reportedProgress),
@@ -267,6 +279,7 @@ class ScormTrackingController extends Controller
                 'progress_measure' => $progressMeasure,
                 'can_start_exam' => (
                     $isCompleted &&
+                    $enrollment->course->assessment_type === 'final_exam' &&
                     (int) $enrollment->attempts_rest > 0
                 ),
             ]);
@@ -353,31 +366,11 @@ class ScormTrackingController extends Controller
 
     private function resolveCompletion(
         ?string $lessonStatus,
-        ?string $completionStatus,
-        ?string $successStatus,
-        ?float $progressMeasure
+        ?string $completionStatus
     ): bool {
         $lessonStatus = strtolower(trim((string) $lessonStatus));
         $completionStatus = strtolower(trim((string) $completionStatus));
-        $successStatus = strtolower(trim((string) $successStatus));
-
-        if (in_array($lessonStatus, ['completed', 'passed'], true)) {
-            return true;
-        }
-
-        if ($completionStatus === 'completed') {
-            return true;
-        }
-
-        if ($progressMeasure !== null && $progressMeasure >= 1) {
-            return true;
-        }
-
-        /*
-         * success_status = passed alone is intentionally not sufficient.
-         * The course must also report completion or 100 percent progress.
-         */
-        return false;
+        return in_array($lessonStatus, ['completed', 'passed'], true) || $completionStatus === 'completed';
     }
 
     private function getStringValue(array $values, string $key): ?string

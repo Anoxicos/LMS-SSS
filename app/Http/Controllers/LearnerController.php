@@ -6,11 +6,13 @@ use App\Models\Company;
 use App\Models\Enrollment;
 use App\Models\User;
 use App\Services\MicrosoftOAuthMailer;
+use App\Services\UserSpreadsheet;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Spatie\Permission\Models\Role;
@@ -58,6 +60,7 @@ class LearnerController extends Controller
             'companies' => $companies,
             'roles' => $roles,
             'authUser' => $this->formatAuthUser($authUser),
+            'importedLearnerCount' => session('importedLearnerCount'),
         ]);
     }
 
@@ -232,6 +235,35 @@ class LearnerController extends Controller
             'enrollments' => $enrollments,
             'authUser' => $this->formatAuthUser($authUser),
         ]);
+    }
+
+    public function importTemplate(Request $request, UserSpreadsheet $spreadsheet)
+    {
+        $this->authorizeLearnerManagement($request->user());
+
+        return $spreadsheet->template('learners-template.csv', array_keys($this->importRules()));
+    }
+
+    public function import(Request $request, UserSpreadsheet $spreadsheet)
+    {
+        $authUser = $request->user();
+        $this->authorizeLearnerManagement($authUser);
+
+        $options = $request->validate([
+            'file' => ['required', 'file', 'max:2048'],
+            'company_id' => $authUser->hasRole('Super-admin')
+                ? ['required', 'integer', Rule::exists('companies', 'id')->withoutTrashed()]
+                : ['exclude'],
+        ]);
+
+        $count = $spreadsheet->import(
+            $options['file'],
+            $this->importRules(),
+            $this->resolveCompanyId($authUser, $options),
+            'Learner'
+        );
+
+        return back()->with('importedLearnerCount', $count);
     }
 
     public function store(Request $request)
@@ -583,10 +615,27 @@ class LearnerController extends Controller
         ];
     }
 
+    private function importRules(): array
+    {
+        $rules = Arr::only($this->validationRules(), [
+            'first_name', 'last_name', 'passport_number', 'date_of_birth', 'place_of_birth', 'middle_name', 'country',
+        ]);
+        $rules['email'] = ['bail', 'required', 'email', 'max:255', Rule::unique('users')];
+        $rules['passport_number'][] = Rule::unique('users');
+        $rules['date_of_birth'] = ['bail', 'required', 'date_format:Y-m-d', 'before_or_equal:today'];
+
+        return $rules;
+    }
+
     private function authorizeLearnerManagement(User $authUser): void
     {
+        if ($authUser->hasRole('Super-admin')) {
+            return;
+        }
+
+        // Without a company, scoping by company_id would match every learner who has none.
         abort_unless(
-            $authUser->hasRole('Super-admin') || $authUser->hasRole('Admin'),
+            $authUser->hasRole('Admin') && Company::whereKey($authUser->company_id)->exists(),
             403
         );
     }

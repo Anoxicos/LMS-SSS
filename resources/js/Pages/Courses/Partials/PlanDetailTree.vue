@@ -15,13 +15,14 @@ const props = defineProps({
 const emit = defineEmits([
   'add-child',
   'edit-detail',
+  'assign-questions',
   'delete-detail',
 ])
 
 const openedNodes = ref({})
 
 const toggleNode = (detail) => {
-  openedNodes.value[detail.id] = !openedNodes.value[detail.id]
+  openedNodes.value[detail.id] = !isOpen(detail)
 }
 
 const isOpen = (detail) => {
@@ -39,10 +40,10 @@ const hasChildren = (detail) => {
       v-for="detail in details"
       :key="detail.id"
       class="plan-tree-node"
-      :style="{ marginLeft: `${level * 20}px` }"
+      :class="{ 'ms-2 ms-md-3': level > 0 }"
     >
-      <div class="plan-tree-card">
-        <div class="plan-tree-icon">
+      <div class="plan-tree-card flex-wrap">
+        <div class="plan-tree-icon d-none d-sm-inline-flex" aria-hidden="true">
           <i :class="hasChildren(detail) ? 'ri-folder-3-line' : 'ri-file-list-3-line'"></i>
         </div>
 
@@ -53,27 +54,26 @@ const hasChildren = (detail) => {
             </h6>
 
             <span class="mini-badge file">
-              {{ $t('ui-own') }} {{ detail.own_questions || 0 }}
+              {{ $t('ui-plan-direct-count', { count: detail.own_questions || 0 }) }}
             </span>
 
-            <span class="mini-badge success">
-              {{ $t('ui-total') }} {{ detail.total_questions || 0 }}
+            <span v-if="hasChildren(detail)" class="mini-badge success">
+              {{ $t('ui-plan-total-count', { count: detail.total_questions || 0 }) }}
             </span>
           </div>
 
-          <p class="text-muted mb-0">
-            {{ hasChildren(detail) ? `${detail.children.length} child items` : 'No child items' }}
-          </p>
         </div>
 
-        <div class="d-flex gap-2">
+        <div class="d-flex flex-wrap gap-2">
           <BButton
             v-if="hasChildren(detail)"
             type="button"
             size="sm"
             variant="soft-secondary"
             class="action-btn"
-            :title="isOpen(detail) ? 'Hide children' : 'Show children'"
+            :aria-expanded="isOpen(detail)"
+            :aria-label="$t(isOpen(detail) ? 'ui-plan-hide-subsections' : 'ui-plan-show-subsections')"
+            :title="$t(isOpen(detail) ? 'ui-plan-hide-subsections' : 'ui-plan-show-subsections')"
             @click="toggleNode(detail)"
           >
             <i :class="isOpen(detail) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'"></i>
@@ -82,12 +82,19 @@ const hasChildren = (detail) => {
           <BButton
             type="button"
             size="sm"
-            variant="soft-success"
-            class="action-btn"
-            :title="$t('ui-add-child')"
+            variant="soft-secondary"
             @click="emit('add-child', detail)"
           >
-            <i class="ri-add-line"></i>
+            {{ $t('ui-plan-add-subsection') }}
+          </BButton>
+
+          <BButton
+            type="button"
+            size="sm"
+            variant="soft-primary"
+            @click="emit('assign-questions', detail)"
+          >
+            {{ $t('ui-plan-assign-questions') }}
           </BButton>
 
           <BButton
@@ -95,7 +102,8 @@ const hasChildren = (detail) => {
             size="sm"
             variant="soft-primary"
             class="action-btn"
-            :title="$t('ui-edit')"
+            :aria-label="$t('ui-plan-edit-section')"
+            :title="$t('ui-plan-edit-section')"
             @click="emit('edit-detail', detail)"
           >
             <i class="ri-pencil-line"></i>
@@ -106,6 +114,7 @@ const hasChildren = (detail) => {
             size="sm"
             variant="soft-danger"
             class="action-btn"
+            :aria-label="$t('ui-delete')"
             :title="$t('ui-delete')"
             @click="emit('delete-detail', detail)"
           >
@@ -120,6 +129,7 @@ const hasChildren = (detail) => {
         :level="level + 1"
         @add-child="emit('add-child', $event)"
         @edit-detail="emit('edit-detail', $event)"
+        @assign-questions="emit('assign-questions', $event)"
         @delete-detail="emit('delete-detail', $event)"
       />
     </div>

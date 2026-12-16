@@ -35,6 +35,7 @@ class RoleSeeder extends Seeder
             ),
                 // Admin => CRUD* sur tout => on donne CRUD (le * se gère via Policy si besoin)
             'Admin' => array_merge(
+                ['import user'],
                 $crud('learner'),
                 $crud('company request'),
             ),
