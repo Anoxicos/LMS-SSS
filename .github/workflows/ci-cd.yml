@@ -1,0 +1,138 @@
+name: LMS CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Build and test LMS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: lms_sss_testing
+          MYSQL_USER: lms_sss_test
+          MYSQL_PASSWORD: ci-test-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      DB_TEST_HOST: 127.0.0.1
+      DB_TEST_PORT: 3306
+      DB_TEST_DATABASE: lms_sss_testing
+      DB_TEST_USERNAME: lms_sss_test
+      DB_TEST_PASSWORD: ci-test-password
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, dom, xml, zip, gd, fileinfo, curl, bcmath
+          coverage: none
+          tools: composer:v2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Prepare application
+        run: |
+          cp .env.example .env
+          composer install --no-interaction --prefer-dist --no-progress
+          php artisan key:generate --no-interaction
+
+      - name: Build frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Run PHP tests
+        run: php artisan test
+
+      - name: Validate deployment script
+        run: bash -n scripts/deploy-vps.sh
+
+  deploy:
+    name: Deploy to production VPS
+    needs: ci
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      vars.VPS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: lms-production-vps
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Deploy verified commit over SSH
+        shell: bash
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT }}
+          VPS_APP_PATH: ${{ vars.VPS_APP_PATH }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          fail() { echo "Deployment configuration error: $*" >&2; exit 1; }
+          VPS_PORT=${VPS_PORT:-22}
+          [[ $VPS_HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail 'Set VPS_HOST to a hostname or IPv4 address.'
+          [[ $VPS_USER =~ ^[A-Za-z_][A-Za-z0-9_-]*$ && $VPS_USER != root ]] || fail 'Set VPS_USER to a non-root SSH account.'
+          [[ $VPS_PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$VPS_PORT >= 1 && 10#$VPS_PORT <= 65535 )) || fail 'Set a valid VPS_PORT.'
+          [[ $VPS_APP_PATH =~ ^/[A-Za-z0-9._/-]+$ ]] || fail 'Set VPS_APP_PATH to the absolute application path.'
+          [[ -n $VPS_SSH_KEY && -n $VPS_KNOWN_HOSTS ]] || fail 'Set VPS_SSH_KEY and VPS_KNOWN_HOSTS in repository secrets.'
+
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          ssh -T -p "$VPS_PORT" -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "$VPS_USER@$VPS_HOST" \
+            "bash -s -- '$VPS_APP_PATH' '$GITHUB_SHA'" < scripts/deploy-vps.sh
+
+      - name: Check production website
+        if: vars.VPS_HEALTHCHECK_URL != ''
+        env:
+          HEALTHCHECK_URL: ${{ vars.VPS_HEALTHCHECK_URL }}
+        run: |
+          [[ $HEALTHCHECK_URL == https://* ]]
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 \
+            --retry 3 --retry-delay 3 --output /dev/null "$HEALTHCHECK_URL"
