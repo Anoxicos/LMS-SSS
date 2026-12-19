@@ -4,7 +4,7 @@ import { Link, usePage, router } from '@inertiajs/vue3'
 import safeSkyHomeLogo from '@assets/images/brand/safesky-home.svg'
 import safeSkyCourseLogo from '@assets/images/logo_safesky blue.webp'
 import i18n from '../i18n'
-import { useIndividualCourseCart } from '@/Composables/useIndividualCourseCart'
+import { useIndividualCourseCart } from '@/composables/useIndividualCourseCart'
 
 import englandFlag from '@assets/images/flags/gb-eng.svg'
 import franceFlag from '@assets/images/flags/fr.svg'

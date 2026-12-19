@@ -4,7 +4,7 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { Link, router, usePage } from '@inertiajs/vue3'
 import LayoutAnonyme from '@/Layouts/main-anonyme.vue'
 import defaultCourseImage from '@assets/images/sss/default-course_1.jpeg'
-import { useIndividualCourseCart } from '@/Composables/useIndividualCourseCart'
+import { useIndividualCourseCart } from '@/composables/useIndividualCourseCart'
 
 defineOptions({
   layout: LayoutAnonyme,
